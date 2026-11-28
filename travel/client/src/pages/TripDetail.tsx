@@ -20,10 +20,12 @@ import { Card_, GroupCard } from "./Dashboard";
 import { AlertTriangleIcon } from "../components/icons";
 import type { MapPoint } from "../components/RouteMap";
 import { colorForDay } from "../lib/dayColors";
+import { BUDGET_CATEGORIES, CATEGORY_TONE, budgetCategoryForItem, categoryLabel } from "../lib/costCategories";
+import CostsTab from "../components/trip/CostsTab";
 
 const RouteMap = lazyWithReload(() => import("../components/RouteMap"));
 
-const TABS: PlanTab[] = ["Overview", "Itinerary", "Schedule", "Bookings", "Insurance", "Checklist", "Route", "Budget", "Resources", "Documents"];
+const TABS: PlanTab[] = ["Overview", "Itinerary", "Schedule", "Bookings", "Insurance", "Checklist", "Route", "Costs", "Resources", "Documents"];
 type Tab = PlanTab;
 
 const BOOKING_TONE: Record<BookingStatus, string> = {
@@ -116,7 +118,7 @@ export default function TripDetail() {
   const [conflicts, setConflicts] = useState<Conflict[]>([]);
   const [agents, setAgents] = useState<BookingAgent[]>([]);
   const [params] = useSearchParams();
-  const tabParam = params.get("tab") as Tab | null;
+  const tabParam = (params.get("tab") === "Budget" ? "Costs" : params.get("tab")) as Tab | null;  // the old Budget tab is now Costs
   const [tab, setTab] = useState<Tab>(tabParam && TABS.includes(tabParam) ? tabParam : "Overview");
   // search results link to a tab (?tab=Bookings); follow it when it changes on the same trip page
   useEffect(() => { if (tabParam && TABS.includes(tabParam)) setTab(tabParam); }, [tabParam, id]);
@@ -130,12 +132,12 @@ export default function TripDetail() {
     if (!id) return;
     api.get<Trip>(`/trips/${id}`).then(setTrip).catch(() => {});
     api.get<Conflict[]>(`/trips/${id}/conflicts`).then(setConflicts).catch(() => {});
+    api.get<RoadmapData>("/roadmap").then(setRoadmap).catch(() => {});  // the card above shows this trip's dates and costs
   }
 
   useEffect(() => {
     load();
     api.get<BookingAgent[]>("/booking-agents").then(setAgents).catch(() => {});
-    api.get<RoadmapData>("/roadmap").then(setRoadmap).catch(() => {});
   }, [id]);
 
   async function deleteTrip() {
@@ -219,7 +221,7 @@ export default function TripDetail() {
       {tab === "Route" && <RouteTab trip={trip} reload={load} />}
       {tab === "Documents" && <DocumentsTab tripId={trip.id} />}
       {tab === "Insurance" && <InsuranceTab tripId={trip.id} />}
-      {tab === "Budget" && <BudgetTab tripId={trip.id} lines={trip.budgetLines} items={trip.items} reload={load} />}
+      {tab === "Costs" && <CostsTab trip={trip} reload={load} />}
       {tab === "Resources" && <ResourcesTab tripId={trip.id} resources={trip.resources} reload={load} />}
     </div>
   );
@@ -699,189 +701,6 @@ function ItineraryItemRow({
         </div>
       )}
     </Card>
-  );
-}
-
-const BUDGET_CATEGORIES = ["TRANSPORT", "FLIGHTS", "FUEL", "LODGING", "FOOD", "ACTIVITIES", "OTHER"] as const;
-
-const CATEGORY_TONE: Record<(typeof BUDGET_CATEGORIES)[number], string> = {
-  TRANSPORT: "blue",
-  FLIGHTS: "indigo",
-  FUEL: "red",
-  LODGING: "purple",
-  FOOD: "amber",
-  ACTIVITIES: "green",
-  OTHER: "slate",
-};
-
-const CATEGORY_EMOJI: Record<(typeof BUDGET_CATEGORIES)[number], string> = {
-  TRANSPORT: "🚗",
-  FLIGHTS: "✈️",
-  FUEL: "⛽",
-  LODGING: "🏨",
-  FOOD: "🍽️",
-  ACTIVITIES: "🎟️",
-  OTHER: "📦",
-};
-
-function categoryLabel(cat: (typeof BUDGET_CATEGORIES)[number]): string {
-  return `${CATEGORY_EMOJI[cat]} ${cat}`;
-}
-
-// Maps itinerary item types to the closest budget category, so AI/manual
-// cost estimates on itinerary items can be folded into the budget totals
-// without the user re-entering them by hand.
-const ITEM_TYPE_TO_BUDGET_CATEGORY: Record<TripItemType, (typeof BUDGET_CATEGORIES)[number]> = {
-  TRANSPORT: "TRANSPORT",
-  STAY: "LODGING",
-  POI: "ACTIVITIES",
-  ACTIVITY: "ACTIVITIES",
-  OTHER: "OTHER",
-};
-
-// Item type alone can't distinguish a meal, a flight, or a fuel line from any
-// other TRANSPORT/OTHER/ACTIVITY item, so a title match routes these to their
-// own category regardless of what type the AI (or a manual add) tagged them
-// with. Fuel is deliberately its own category, not folded into TRANSPORT —
-// the AI prices the drive/flight itself as the transport cost (often $0 for
-// a personal car) and fuel as a separate line, so merging them would still
-// leave "Transport" looking wrong for a road trip.
-const FOOD_TITLE_PATTERN = /\b(meal|meals|breakfast|lunch|dinner|food)\b/i;
-const FLIGHT_TITLE_PATTERN = /\b(flight|flights|airfare|airline)\b/i;
-const FUEL_TITLE_PATTERN = /\b(gas|fuel|gasoline|petrol)\b/i;
-
-function budgetCategoryForItem(item: TripItem): (typeof BUDGET_CATEGORIES)[number] {
-  if (FOOD_TITLE_PATTERN.test(item.title)) return "FOOD";
-  if (FUEL_TITLE_PATTERN.test(item.title)) return "FUEL";
-  if (item.type === "TRANSPORT" && FLIGHT_TITLE_PATTERN.test(item.title)) return "FLIGHTS";
-  return ITEM_TYPE_TO_BUDGET_CATEGORY[item.type];
-}
-
-function BudgetTab({
-  tripId,
-  lines,
-  items,
-  reload,
-}: {
-  tripId: string;
-  lines: BudgetLine[];
-  items: TripItem[];
-  reload: () => void;
-}) {
-  const [category, setCategory] = useState<(typeof BUDGET_CATEGORIES)[number]>("TRANSPORT");
-  const [label, setLabel] = useState("");
-  const [estimated, setEstimated] = useState("");
-  const [actual, setActual] = useState("");
-
-  const costedItems = items.filter((i) => i.cost != null);
-  const itineraryTotal = costedItems.reduce((s, i) => s + (i.cost ?? 0), 0);
-  const itineraryByCategory = new Map<(typeof BUDGET_CATEGORIES)[number], { total: number; count: number }>();
-  for (const item of costedItems) {
-    const cat = budgetCategoryForItem(item);
-    const entry = itineraryByCategory.get(cat) || { total: 0, count: 0 };
-    entry.total += item.cost ?? 0;
-    entry.count += 1;
-    itineraryByCategory.set(cat, entry);
-  }
-
-  const manualEstimated = lines.reduce((s, l) => s + l.estimated, 0);
-  const totalEstimated = manualEstimated + itineraryTotal;
-  const totalActual = lines.reduce((s, l) => s + (l.actual ?? 0), 0);
-
-  async function addLine(e: React.FormEvent) {
-    e.preventDefault();
-    await api.post(`/trips/${tripId}/budget`, {
-      category,
-      label,
-      estimated: parseFloat(estimated || "0"),
-      actual: actual ? parseFloat(actual) : null,
-    });
-    setLabel(""); setEstimated(""); setActual("");
-    reload();
-  }
-
-  async function removeLine(lineId: string) {
-    await api.delete(`/trips/${tripId}/budget/${lineId}`);
-    reload();
-  }
-
-  return (
-    <div>
-      <div className="grid grid-cols-2 gap-4 mb-6">
-        <Card className="p-4">
-          <div className="text-xs text-slate-500">Total estimated</div>
-          <div className="text-2xl font-semibold">${totalEstimated.toFixed(2)}</div>
-          <div className="text-xs text-slate-400 mt-1">
-            ${itineraryTotal.toFixed(2)} from itinerary items + ${manualEstimated.toFixed(2)} manual
-          </div>
-        </Card>
-        <Card className="p-4">
-          <div className="text-xs text-slate-500">Total actual</div>
-          <div className="text-2xl font-semibold">${totalActual.toFixed(2)}</div>
-          <div className="text-xs text-slate-400 mt-1">From manual budget lines only</div>
-        </Card>
-      </div>
-
-      {costedItems.length > 0 && (
-        <Card className="p-5 mb-6">
-          <h2 className="font-semibold mb-1">From itinerary items</h2>
-          <p className="text-sm text-slate-500 dark:text-slate-400 mb-4">
-            Automatically totaled from cost estimates on this trip's {costedItems.length} costed item(s) — updates whenever the itinerary changes, no manual entry needed.
-          </p>
-          <div className="space-y-2">
-            {[...itineraryByCategory.entries()].map(([cat, { total, count }]) => (
-              <div key={cat} className="flex items-center gap-4 text-sm">
-                <Badge tone={CATEGORY_TONE[cat]}>{categoryLabel(cat)}</Badge>
-                <div className="flex-1 text-slate-500 dark:text-slate-400">
-                  {count} item{count === 1 ? "" : "s"}
-                </div>
-                <div className="font-medium">${total.toFixed(2)}</div>
-              </div>
-            ))}
-          </div>
-        </Card>
-      )}
-
-      <Card className="p-5 mb-6">
-        <form onSubmit={addLine} className="grid grid-cols-4 gap-4 items-end">
-          <div>
-            <Label>Category</Label>
-            <Select value={category} onChange={(e) => setCategory(e.target.value as any)}>
-              {BUDGET_CATEGORIES.map((c) => <option key={c} value={c}>{categoryLabel(c)}</option>)}
-            </Select>
-          </div>
-          <div>
-            <Label>Label</Label>
-            <Input value={label} onChange={(e) => setLabel(e.target.value)} required />
-          </div>
-          <div>
-            <Label>Estimated</Label>
-            <Input type="number" step="0.01" value={estimated} onChange={(e) => setEstimated(e.target.value)} />
-          </div>
-          <div>
-            <Label>Actual</Label>
-            <Input type="number" step="0.01" value={actual} onChange={(e) => setActual(e.target.value)} />
-          </div>
-          <div className="col-span-4">
-            <Button type="submit">Add budget line</Button>
-          </div>
-        </form>
-      </Card>
-
-      <h2 className="font-semibold mb-2">Manual budget lines</h2>
-      <div className="space-y-2">
-        {lines.map((l) => (
-          <Card key={l.id} className="p-3 flex items-center gap-4">
-            <Badge tone={CATEGORY_TONE[l.category]}>{categoryLabel(l.category)}</Badge>
-            <div className="flex-1 text-sm">{l.label}</div>
-            <div className="text-sm text-slate-500">est. ${l.estimated.toFixed(2)}</div>
-            <div className="text-sm text-slate-700">actual ${(l.actual ?? 0).toFixed(2)}</div>
-            <Button variant="danger" onClick={() => removeLine(l.id)}>Remove</Button>
-          </Card>
-        ))}
-        {lines.length === 0 && <p className="text-sm text-slate-500">No budget lines yet.</p>}
-      </div>
-    </div>
   );
 }
 

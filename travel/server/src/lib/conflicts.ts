@@ -33,6 +33,11 @@ const NON_CONFLICTING_TITLE = /^gas\s*\/\s*fuel/i;
 // so its pick-up-to-return window is expected to overlap them.
 const HELD_VEHICLE_TITLE = /rental|car hire|rent[- ]a[- ]car|campervan|motorhome|\bRV\b/i;
 
+// A non-exclusive item lasting more than a day (a multi-week tour package, an insurance policy, a rail pass)
+// is an umbrella over the trip, not a plan for one time slot, so it never clashes with what happens inside it.
+const UMBRELLA_MS = 24 * 3600_000;
+const isUmbrella = (i: { type: string; startAt: Date; endAt: Date }) => !EXCLUSIVE_TYPES.has(i.type) && i.endAt.getTime() - i.startAt.getTime() > UMBRELLA_MS;
+
 function overlaps(aStart: Date, aEnd: Date, bStart: Date, bEnd: Date) {
   return aStart < bEnd && bStart < aEnd;
 }
@@ -44,13 +49,14 @@ export function detectConflicts(items: ConflictCheckItem[]): Conflict[] {
     startAt: Date;
     endAt: Date;
   })[];
+  const checked = timed.filter((i) => !isUmbrella(i));
 
   const conflicts: Conflict[] = [];
 
-  for (let i = 0; i < timed.length; i++) {
-    for (let j = i + 1; j < timed.length; j++) {
-      const a = timed[i];
-      const b = timed[j];
+  for (let i = 0; i < checked.length; i++) {
+    for (let j = i + 1; j < checked.length; j++) {
+      const a = checked[i];
+      const b = checked[j];
       if (!overlaps(a.startAt, a.endAt, b.startAt, b.endAt)) continue;
       // The same flight/stay held by two travelers (one ticket each: identical window, or different named travelers) is one trip, not a clash.
       if (a.traveler && b.traveler && a.traveler.trim().toLowerCase() !== b.traveler.trim().toLowerCase()) continue;

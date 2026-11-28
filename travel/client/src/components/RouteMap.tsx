@@ -172,7 +172,7 @@ function MapLayers({ points }: { points: MapPoint[] }) {
         );
       })}
       {places.map((pl) => (
-        <CircleMarker key={`d${pl.key}`} center={ll(pl.at)} radius={5} pathOptions={{ color: "#fff", weight: 2, fillColor: colorForDay(points[pl.members[0]].day), fillOpacity: 1 }} interactive={false} />
+        <CircleMarker key={`d${pl.key}`} center={ll(pl.at)} radius={5} pathOptions={{ color: "#fff", weight: 2, fillColor: colorForDay(points[pl.members[0] ?? fromPlace.indexOf(pl.key)]?.day), fillOpacity: 1 }} interactive={false} />
       ))}
       {points.map((p, i) => {
         const pl = places[placeOf[i]];

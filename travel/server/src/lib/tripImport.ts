@@ -14,6 +14,7 @@ export interface BookingData {
   type: "TRANSPORT" | "STAY" | "ACTIVITY" | "OTHER"; title: string; provider: string | null; confirmationNo: string | null; traveler: string | null;
   startAt: string | null; endAt: string | null; location: string | null; cost: number | null; currency: string | null;
   freeCancelUntil: string | null; bookingUrl: string | null; notes: string | null; bookingStatus: "BOOKED" | "CONFIRMED";
+  paid?: boolean | null;
 }
 export interface ItineraryData {
   type: "TRANSPORT" | "STAY" | "POI" | "ACTIVITY" | "OTHER"; title: string; location: string | null; startAt: string | null; endAt: string | null;
@@ -60,7 +61,7 @@ Read the material and decide what it is, then extract EVERYTHING useful. Return 
 {"category":"booking|itinerary|schedule|general|irrelevant","reason":"one short sentence why","summary":"one or two sentences on what this material is",
 "travelers":["only the traveler / passenger / guest names that actually appear in THIS material; never add the known travelers unless the material names them"],
 "bookings":[{"type":"TRANSPORT|STAY|ACTIVITY|OTHER","title":"short title e.g. 'Flight BOS→AUS DL1677' / 'Hotel X'","provider":null,"confirmationNo":null,"traveler":"passenger/guest this booking is for, or null",
- "startAt":"YYYY-MM-DDTHH:MM or YYYY-MM-DD","endAt":"same or null","location":null,"cost":number or null,"currency":"ISO code or null","freeCancelUntil":"YYYY-MM-DD or null","bookingUrl":null,"notes":"seat, room, baggage, check-in rules, etc.","status":"BOOKED|CONFIRMED"}],
+ "startAt":"YYYY-MM-DDTHH:MM or YYYY-MM-DD","endAt":"same or null","location":null,"cost":number or null,"currency":"ISO code or null","paid":true|false|null,"freeCancelUntil":"YYYY-MM-DD or null","bookingUrl":null,"notes":"seat, room, baggage, check-in rules, etc.","status":"BOOKED|CONFIRMED"}],
 "itinerary":[{"type":"POI|ACTIVITY|TRANSPORT|STAY|OTHER","title":"","date":"YYYY-MM-DD or null","day":day number of the trip or null,"time":"HH:MM or null","durationHours":number or null,"location":null,"notes":null,"cost":number or null,"currency":null,"traveler":null}],
 "checklist":[{"text":"a to-do the material implies, e.g. 'Check in online 24h before the flight'","category":"Documents|Health & insurance|Money|Bookings|Packing|Home & other","dueDate":"YYYY-MM-DD or null"}],
 "resource":{"title":"short title","category":"Guide|Visa & entry|Insurance|Transport|Accommodation|Food|Other","notes":"the key facts worth keeping, as short bullet lines (max about 1500 characters)"} or null,
@@ -70,6 +71,10 @@ Rules:
 - tripMatch = "no" only when the material is clearly about travel to a different destination than this trip (e.g. a tour of another country), or clearly about dates far outside this trip's dates. A layover city, a flight home, or a trip with no destination/dates set is not a mismatch; use "unsure" when in doubt.
 - booking = a confirmation, ticket, reservation, receipt or invoice for something already booked; fill "bookings" (one entry per flight leg, stay, car, tour, per traveler when tickets are per person).
   An invoice, receipt or payment record from a travel agency, tour operator, airline, hotel, car-rental or booking site is a booking even when it shows only a package or service name, a reference, dates and payment lines; extract the booked service(s) from it. A payment record for travel is never irrelevant.
+- Booking cost = what was actually charged for THAT entry: the net amount after discounts, credits and adjustments, never the list price before them.
+  When one price covers several travelers and you write one entry per traveler, each entry's cost is that traveler's share (the per-person net, or the total ÷ number of travelers), never the whole booking total.
+  When one price covers several legs (a round trip or multi-leg ticket), put each traveler's share on that traveler's FIRST leg only, leave the other legs' cost null, and say "fare covers all legs" in that entry's notes.
+  "paid" = true when the material shows it is paid in full (balance or amount due is zero, a receipt, a payment confirmation, or a ticket that was charged at purchase); false when a balance is still due; null when it doesn't say.
 - itinerary or schedule = a plan of places/activities/days; fill "itinerary" (use "date" when given, else "day").
 - insurance = a travel-insurance policy, certificate, confirmation of coverage or plan document: fill "insurance" (one entry per policy) instead of "resource", and set category to "booking".
 - general = useful reference (guide, article, visa rules, policy, packing list, map notes); fill "resource".
@@ -107,7 +112,7 @@ ${text.slice(0, 28000)}
       type, title: str(b.title)!, provider: str(b.provider), confirmationNo: str(b.confirmationNo), traveler: str(b.traveler),
       startAt: iso(b.startAt, type === "STAY" ? "15:00" : "09:00", type === "STAY"), endAt: iso(b.endAt, type === "STAY" ? "11:00" : "09:00", type === "STAY"),
       location: str(b.location), cost: num(b.cost), currency: str(b.currency), freeCancelUntil: iso(b.freeCancelUntil), bookingUrl: str(b.bookingUrl) ?? (url && cat === "booking" ? url : null),
-      notes: str(b.notes), bookingStatus: b.status === "CONFIRMED" ? "CONFIRMED" : "BOOKED",
+      notes: str(b.notes), bookingStatus: b.status === "CONFIRMED" ? "CONFIRMED" : "BOOKED", paid: typeof b.paid === "boolean" ? b.paid : null,
     } });
   }
   for (const i of Array.isArray(j.itinerary) ? j.itinerary : []) {
@@ -219,6 +224,7 @@ function bookingPatch(e: Item, b: BookingData) {
   const fill = (k: keyof Item & string, v: unknown) => { if (v != null && (e as any)[k] == null) patch[k] = v; };
   fill("confirmationNo", b.confirmationNo); fill("traveler", b.traveler); fill("provider", b.provider); fill("location", b.location);
   fill("cost", b.cost); fill("currency", b.currency); fill("bookingUrl", b.bookingUrl);
+  if (b.paid === true && !e.paid) patch.paid = true;
   if (b.freeCancelUntil && !e.freeCancelUntil) patch.freeCancelUntil = new Date(b.freeCancelUntil);
   if (b.startAt && (!e.startAt || placeholder(e.startAt))) { patch.startAt = new Date(b.startAt); if (b.endAt) patch.endAt = new Date(b.endAt); }
   else if (b.endAt && !e.endAt) patch.endAt = new Date(b.endAt);
@@ -326,7 +332,7 @@ export async function applyProposals(tripId: string, proposals: Proposal[], sour
           tripId, sourceInboxId, type: p.data.type, title: p.data.title, provider: p.data.provider, confirmationNo: p.data.confirmationNo, traveler: p.data.traveler,
           startAt: p.data.startAt ? new Date(p.data.startAt) : undefined, endAt: p.data.endAt ? new Date(p.data.endAt) : undefined, location: p.data.location,
           cost: p.data.cost, currency: p.data.currency ?? undefined, freeCancelUntil: p.data.freeCancelUntil ? new Date(p.data.freeCancelUntil) : undefined,
-          bookingUrl: p.data.bookingUrl, notes: p.data.notes, bookingStatus: p.data.bookingStatus, sortOrder: order++,
+          bookingUrl: p.data.bookingUrl, notes: p.data.notes, bookingStatus: p.data.bookingStatus, paid: p.data.paid === true, sortOrder: order++,
         } });
         res.created++;
       }

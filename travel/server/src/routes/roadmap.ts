@@ -14,6 +14,21 @@ async function getSettings() {
   return prisma.roadmapSettings.upsert({ where: { id: "default" }, update: {}, create: { id: "default" } });
 }
 
+const DAY_MS = 86_400_000;
+const utcDay = (d: Date) => Math.floor(d.getTime() / DAY_MS);
+/** Once a destination's trip has real dates, its card shows them with the trip's own money.
+ *  Same rules as the trip's Costs tab (client/src/lib/tripCosts.ts). */
+function tripFacts(t?: { id: string; startDate: Date | null; endDate: Date | null; budgetLines: { estimated: number; actual: number | null }[]; items: { cost: number | null; paid: boolean; bookingStatus: string }[] }) {
+  if (!t?.startDate || !t.endDate) return null;
+  const live = t.items.filter((i) => i.bookingStatus !== "CANCELLED" && (i.cost ?? 0) > 0);
+  const sum = (l: { cost: number | null }[]) => l.reduce((n, i) => n + (i.cost ?? 0), 0);
+  const booked = (s: string) => s === "BOOKED" || s === "CONFIRMED";
+  const paid = sum(live.filter((i) => i.paid)) + t.budgetLines.reduce((n, l) => n + (l.actual ?? 0), 0);
+  const owed = sum(live.filter((i) => !i.paid && booked(i.bookingStatus)));
+  const planned = sum(live.filter((i) => !i.paid && !booked(i.bookingStatus))) + t.budgetLines.reduce((n, l) => n + Math.max(0, l.estimated - (l.actual ?? 0)), 0);
+  return { id: t.id, startDate: t.startDate, endDate: t.endDate, days: utcDay(t.endDate) - utcDay(t.startDate) + 1, estimate: paid + owed + planned, booked: owed + sum(live.filter((i) => i.paid && booked(i.bookingStatus))), paid };
+}
+
 router.get("/", async (_req, res) => {
   const [settings, pairings, destinations] = await Promise.all([
     getSettings(),
@@ -26,11 +41,14 @@ router.get("/", async (_req, res) => {
         tier: true, isFar: true, days: true, dailyCost: true, transitCost: true, mobility: true,
         pairingId: true, bestSeason: true, secondSeason: true, weather: true, weatherAlt: true,
         lat: true, lng: true, suggestedYear: true, suggestedSeason: true, suggestedPriority: true, pinned: true, seasonFactors: true, _count: { select: { trips: true } },
-        trips: { select: { id: true }, take: 1, orderBy: { createdAt: "desc" } },
+        trips: {
+          select: { id: true, startDate: true, endDate: true, budgetLines: { select: { estimated: true, actual: true } }, items: { select: { cost: true, paid: true, bookingStatus: true } } },
+          take: 1, orderBy: { createdAt: "desc" },
+        },
       },
     }),
   ]);
-  res.json({ settings, pairings, destinations });
+  res.json({ settings, pairings, destinations: destinations.map(({ trips, ...d }) => ({ ...d, trips: trips.map((t) => ({ id: t.id })), trip: tripFacts(trips[0]) })) });
 });
 
 const settingsSchema = z.object({

@@ -14,7 +14,7 @@ import { Button, Card, Select, Skeleton } from "../components/ui";
 import PlaceInput from "../components/PlaceInput";
 import { MiniMap, WorldMapDefs } from "../components/WorldMap";
 import { NumCell } from "./Budget";
-import { MOBILITY, RuleCheck, SEASONS, cardConflicts, dailyRate, destCost, emptySlots, seasonFactor, fmt, ruleChecks, summarize } from "../lib/roadmap";
+import { MOBILITY, RuleCheck, SEASONS, cardConflicts, dailyRate, destCost, destDays, emptySlots, seasonFactor, fmt, ruleChecks, summarize } from "../lib/roadmap";
 import { Flags } from "../components/Flags";
 import { arrange, arrangeDetailed, countConflicts, Placement } from "../lib/arrange";
 import { destMeta } from "../lib/destMeta";
@@ -36,6 +36,22 @@ function SeasonLabel({ season }: { season: string | null }) {
   const m = season ? SEASON_META[season] : null;
   if (!m) return <span className="text-slate-400">—</span>;
   return <span className="inline-flex items-center gap-1 font-medium"><m.Icon className="h-3.5 w-3.5" style={{ color: m.color }} />{season}</span>;
+}
+
+const shortDate = (s: string, year?: boolean) => new Date(s).toLocaleDateString("en-US", { month: "short", day: "numeric", ...(year ? { year: "numeric" } : {}), timeZone: "UTC" });
+const dateRange = (a: string, b: string) => new Date(a).getUTCFullYear() === new Date(b).getUTCFullYear() ? `${shortDate(a)} – ${shortDate(b, true)}` : `${shortDate(a, true)} – ${shortDate(b, true)}`;
+
+/** A dated trip's real facts in place of the planning estimates. */
+function TripFacts({ t }: { t: NonNullable<RoadmapDest["trip"]> }) {
+  const pct = t.estimate ? Math.round((t.paid / t.estimate) * 100) : null;
+  return (
+    <dl className="rounded-md bg-emerald-50 dark:bg-emerald-950/30 px-2 py-1.5 space-y-0.5 tabular-nums" title="From the trip itself">
+      <div className="font-semibold text-emerald-800 dark:text-emerald-300">{dateRange(t.startDate, t.endDate)}</div>
+      <div className="flex justify-between gap-1 whitespace-nowrap"><dt className="text-slate-500">Length</dt><dd className="font-semibold">{t.days} days</dd></div>
+      <div className="flex justify-between gap-1 whitespace-nowrap"><dt className="text-slate-500" title="Estimated total: the trip budget, or everything on its itinerary">Total</dt><dd className="font-semibold">{t.estimate ? fmt(t.estimate) : "—"}</dd></div>
+      <div className="flex justify-between gap-1 whitespace-nowrap"><dt className="text-slate-500">Paid{pct != null && <span className="ml-1 text-[10px] text-emerald-700 dark:text-emerald-400">{pct}%</span>}</dt><dd className="font-semibold">{fmt(t.paid)}</dd></div>
+    </dl>
+  );
 }
 
 const difficultyLevel = (m: string | null) => Math.max(0, MOBILITY.indexOf(m ?? "")) + (m ? 1 : 0);
@@ -96,11 +112,11 @@ export function Card_({ d, rank, cellSeason, overlay, onPin, conflicts, onVisite
       </div>
       <div className="mt-2 -mr-3 grid grid-cols-[1fr_50%] gap-2">
         <div className="min-w-0 flex flex-col gap-1.5">
-          <dl className="rounded-md bg-slate-50 dark:bg-slate-800/60 px-2 py-1.5 space-y-0.5 tabular-nums">
+          {d.trip ? <TripFacts t={d.trip} /> : <dl className="rounded-md bg-slate-50 dark:bg-slate-800/60 px-2 py-1.5 space-y-0.5 tabular-nums">
             <div className="flex justify-between"><dt className="text-slate-500">Ideal</dt><dd className="font-semibold">{d.days ?? "—"} days</dd></div>
             <div className="flex justify-between"><dt className="text-slate-500">Per day</dt><dd className="font-semibold">{fmt(dailyRate(d))}</dd></div>
             <div className="flex justify-between"><dt className="text-slate-500">Total{seasonFactor(d) !== 1 && <span title={`${d.planSeason} price vs. best season`} className={`ml-1 text-[10px] ${seasonFactor(d) > 1 ? "text-amber-600" : "text-green-600"}`}>{seasonFactor(d) > 1 ? "+" : ""}{Math.round((seasonFactor(d) - 1) * 100)}%</span>}</dt><dd className="font-semibold">{fmt(destCost(d))}</dd></div>
-          </dl>
+          </dl>}
           <div>
             <span className="block text-slate-500"><Flag className="inline h-3 w-3 mr-1 -mt-0.5" />Difficulty: <b className="text-slate-700 dark:text-slate-200 font-medium">{d.mobility ?? "—"}</b></span>
             <span className="mt-1 flex gap-0.5" aria-hidden>
@@ -124,7 +140,7 @@ export function GroupCard({ members, name, overlay, onPin, onSplit, onOpenMember
 }) {
   const lead = members[0];
   const metas = members.map((m) => destMeta(m.name, m));
-  const days = members.reduce((t, m) => t + (m.days ?? 0), 0);
+  const days = members.reduce((t, m) => t + (destDays(m) ?? 0), 0);
   const total = members.reduce((t, m) => t + destCost(m), 0);
   const level = Math.max(...members.map((m) => difficultyLevel(m.mobility)));
   const hardest = members.find((m) => difficultyLevel(m.mobility) === level)?.mobility ?? null;
@@ -179,7 +195,7 @@ export function GroupCard({ members, name, overlay, onPin, onSplit, onOpenMember
       <div className="mt-2 -mr-3 grid grid-cols-[1fr_50%] gap-2">
         <div className="min-w-0 flex flex-col gap-1.5">
           <dl className="rounded-md bg-slate-50 dark:bg-slate-800/60 px-2 py-1.5 space-y-0.5 tabular-nums">
-            <div className="flex justify-between"><dt className="text-slate-500">Ideal</dt><dd className="font-semibold">{days} days</dd></div>
+            <div className="flex justify-between"><dt className="text-slate-500">{members.some((m) => m.trip) ? "Duration" : "Ideal"}</dt><dd className="font-semibold">{days} days</dd></div>
             <div className="flex justify-between"><dt className="text-slate-500">Per day</dt><dd className="font-semibold">{days ? fmt(total / days) : "—"}</dd></div>
             <div className="flex justify-between"><dt className="text-slate-500">Total</dt><dd className="font-semibold">{fmt(total)}</dd></div>
           </dl>
@@ -194,7 +210,7 @@ export function GroupCard({ members, name, overlay, onPin, onSplit, onOpenMember
           <li key={m.id} onClick={(e) => { if (onOpenMember) { e.stopPropagation(); onOpenMember(m); } }}
             className="flex items-start gap-1.5 text-slate-500 cursor-pointer hover:text-slate-700 dark:hover:text-slate-200">
             <Flags codes={metas[i].flags} fallback={metas[i].icon} />
-            <span className="min-w-0"><b className="font-medium text-slate-700 dark:text-slate-200">{m.name}</b> · {m.days ?? "—"} days · {m.weather ?? "—"}</span>
+            <span className="min-w-0"><b className="font-medium text-slate-700 dark:text-slate-200">{m.name}</b> · {m.trip ? dateRange(m.trip.startDate, m.trip.endDate) : `${m.days ?? "—"} days`} · {m.weather ?? "—"}</span>
           </li>
         ))}
       </ul>
@@ -798,6 +814,25 @@ function RowHeader({ y, s }: { y: ReturnType<typeof summarize>[number]; s: Roadm
   );
 }
 
+/** The side pane's view of a dated trip: its real dates and money, with a way into its Costs tab. */
+function TripPanel({ t }: { t: NonNullable<RoadmapDest["trip"]> }) {
+  const left = Math.max(0, t.estimate - t.paid);
+  const Row = ({ k, v, tone }: { k: string; v: string; tone?: string }) => <div className="flex justify-between"><dt className="text-slate-500">{k}</dt><dd className={`font-semibold tabular-nums ${tone ?? ""}`}>{v}</dd></div>;
+  return (
+    <div className="mb-4 rounded-md bg-emerald-50 dark:bg-emerald-950/30 p-3 text-sm">
+      <div className="font-semibold text-emerald-800 dark:text-emerald-300">{dateRange(t.startDate, t.endDate)}</div>
+      <dl className="mt-1.5 space-y-0.5">
+        <Row k="Length" v={`${t.days} days`} />
+        <Row k="Estimated total" v={fmt(t.estimate)} />
+        <Row k={`Paid${t.estimate ? ` (${Math.round((t.paid / t.estimate) * 100)}%)` : ""}`} v={fmt(t.paid)} tone="text-emerald-700 dark:text-emerald-400" />
+        <Row k="Still to pay" v={fmt(left)} tone={left ? "text-amber-600" : undefined} />
+      </dl>
+      <Link to={`/trips/${t.id}?tab=Costs`} className="mt-2 inline-block text-xs font-medium text-brand-600 hover:underline">Open the trip's costs →</Link>
+      <p className="mt-1 text-xs text-slate-500">The trip's dates and costs replace the planning estimates.</p>
+    </div>
+  );
+}
+
 function Drawer({ d, s, onClose, patch, openTrip, onRemove, onVisited, onPlanAgain, onEstimate, estimating }: {
   d: RoadmapDest; s: RoadmapSettings; onClose: () => void; onRemove: () => void; onVisited: () => void; onPlanAgain: () => void; onEstimate: () => void; estimating: boolean;
   patch: (id: string, b: Partial<RoadmapDest>) => void; openTrip: (d: RoadmapDest) => void;
@@ -815,6 +850,7 @@ function Drawer({ d, s, onClose, patch, openTrip, onRemove, onVisited, onPlanAga
           <h2 className="text-lg font-display font-semibold">{d.name}</h2>
           <button onClick={onClose} aria-label="Close" className="text-slate-400 hover:text-slate-700"><X className="h-5 w-5" /></button>
         </div>
+        {d.trip && <TripPanel t={d.trip} />}
         <div className="grid grid-cols-2 gap-3">
           <Field label="Year"><Select value={d.planYear ?? ""} onChange={(e) => patch(d.id, { planYear: e.target.value ? Number(e.target.value) : null })}>
             <option value="">Unscheduled</option>{years.map((y) => <option key={y}>{y}</option>)}</Select></Field>
@@ -824,13 +860,15 @@ function Drawer({ d, s, onClose, patch, openTrip, onRemove, onVisited, onPlanAga
             <option value="">—</option>{SEASONS.map((x) => <option key={x}>{x}</option>)}</Select></Field>
           <Field label="2nd best season"><Select value={d.secondSeason ?? ""} onChange={(e) => patch(d.id, { secondSeason: e.target.value || null })}>
             <option value="">—</option>{SEASONS.map((x) => <option key={x}>{x}</option>)}</Select></Field>
+          {!d.trip && <>
           <Field label="Ideal duration (days)"><NumCell w="100%" value={d.days} onSave={(n) => patch(d.id, { days: n })} /></Field>
           <Field label="Cost per day"><NumCell w="100%" value={d.dailyCost} onSave={(n) => patch(d.id, { dailyCost: n })} /></Field>
           <Field label="Transit cost"><NumCell w="100%" value={d.transitCost} onSave={(n) => patch(d.id, { transitCost: n })} /></Field>
+          </>}
           <Field label="Difficulty"><Select value={d.mobility ?? ""} onChange={(e) => patch(d.id, { mobility: e.target.value || null })}>
             <option value="">—</option>{MOBILITY.map((x) => <option key={x}>{x}</option>)}</Select></Field>
         </div>
-        <div className="mt-3">
+        {!d.trip && <div className="mt-3">
           <div className="text-xs text-slate-500 mb-1">Seasonal price vs. best season (%) — applied to the planned season</div>
           <div className="grid grid-cols-4 gap-2">
             {SEASONS.map((sn) => (
@@ -840,15 +878,15 @@ function Drawer({ d, s, onClose, patch, openTrip, onRemove, onVisited, onPlanAga
               </label>
             ))}
           </div>
-        </div>
+        </div>}
         <label className="mt-3 flex items-center gap-2 text-sm"><input type="checkbox" checked={d.pinned} onChange={(e) => patch(d.id, { pinned: e.target.checked })} />Pin in place (reset leaves it alone)</label>
         <label className="mt-2 flex items-center gap-2 text-sm"><input type="checkbox" checked={d.isFar} onChange={(e) => patch(d.id, { isFar: e.target.checked })} />Long-haul (counts toward the far-trip limit)</label>
-        <div className="mt-4 rounded-md bg-slate-50 dark:bg-slate-800/60 p-3 text-sm">Total estimated cost <b className="float-right tabular-nums">{fmt(destCost(d))}</b></div>
+        {!d.trip && <div className="mt-4 rounded-md bg-slate-50 dark:bg-slate-800/60 p-3 text-sm">Total estimated cost <b className="float-right tabular-nums">{fmt(destCost(d))}</b></div>}
         {d.notes && <p className="mt-4 text-sm text-slate-600 dark:text-slate-300">{d.notes}</p>}
         <Button className="mt-5 w-full" onClick={() => openTrip(d)}>{d.trips[0] ? "Open trip" : "Plan trip"}</Button>
-        <Button variant="secondary" className="mt-2 w-full" disabled={estimating} onClick={onEstimate} title="Uses your traveler profiles and preferences">
+        {!d.trip && <Button variant="secondary" className="mt-2 w-full" disabled={estimating} onClick={onEstimate} title="Uses your traveler profiles and preferences">
           {estimating ? <Loader2 className="h-4 w-4 mr-1.5 animate-spin" /> : <Sparkles className="h-4 w-4 mr-1.5" />}Estimate duration &amp; costs with AI
-        </Button>
+        </Button>}
         <div className="mt-2 grid grid-cols-2 gap-2">
           {d.status === "VISITED"
             ? <Button variant="secondary" onClick={onPlanAgain}><Undo2 className="h-4 w-4 mr-1.5" />Plan again</Button>
