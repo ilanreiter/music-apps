@@ -2,6 +2,7 @@ import { Router } from "express";
 import { z } from "zod";
 import { Prisma } from "@prisma/client";
 import { prisma } from "../db";
+import { forecastFor } from "../lib/forecast";
 import { metaFor } from "../lib/roadmapMeta";
 import { parseRoadmap, pairingMembers } from "../lib/roadmapImport";
 import { getAnthropicClient, AI_MODEL } from "../lib/anthropic";
@@ -26,7 +27,7 @@ function tripFacts(t?: { id: string; startDate: Date | null; endDate: Date | nul
   const paid = sum(live.filter((i) => i.paid)) + t.budgetLines.reduce((n, l) => n + (l.actual ?? 0), 0);
   const owed = sum(live.filter((i) => !i.paid && booked(i.bookingStatus)));
   const planned = sum(live.filter((i) => !i.paid && !booked(i.bookingStatus))) + t.budgetLines.reduce((n, l) => n + Math.max(0, l.estimated - (l.actual ?? 0)), 0);
-  return { id: t.id, startDate: t.startDate, endDate: t.endDate, days: utcDay(t.endDate) - utcDay(t.startDate) + 1, estimate: paid + owed + planned, booked: owed + sum(live.filter((i) => i.paid && booked(i.bookingStatus))), paid };
+  return { id: t.id, startDate: t.startDate, endDate: t.endDate, days: utcDay(t.endDate) - utcDay(t.startDate) + 1, estimate: paid + owed + planned, booked: owed + sum(live.filter((i) => i.paid && booked(i.bookingStatus))), paid, predicted: 0 };
 }
 
 router.get("/", async (_req, res) => {
@@ -48,7 +49,16 @@ router.get("/", async (_req, res) => {
       },
     }),
   ]);
-  res.json({ settings, pairings, destinations: destinations.map(({ trips, ...d }) => ({ ...d, trips: trips.map((t) => ({ id: t.id })), trip: tripFacts(trips[0]) })) });
+  const out = destinations.map(({ trips, ...d }) => ({ ...d, trips: trips.map((t) => ({ id: t.id })), trip: tripFacts(trips[0]) }));
+  // the cost forecast's predicted extras count toward a dated trip's estimate
+  await Promise.all(out.filter((d) => d.trip).map(async (d) => {
+    const f = await forecastFor(d.trip!.id).catch(() => null);
+    if (f?.total) { d.trip!.predicted = f.total; d.trip!.estimate += f.total; }
+  }));
+  // a trip with real dates is scheduled: hold its card where it is so auto-arranging never moves it
+  const unpinned = out.filter((d) => d.trip && !d.pinned);
+  if (unpinned.length) { await prisma.destination.updateMany({ where: { id: { in: unpinned.map((d) => d.id) } }, data: { pinned: true } }); unpinned.forEach((d) => { d.pinned = true; }); }
+  res.json({ settings, pairings, destinations: out });
 });
 
 const settingsSchema = z.object({
@@ -88,6 +98,11 @@ router.patch("/destinations/:id", async (req, res) => {
   if (!parsed.success) return res.status(400).json({ error: parsed.error.flatten() });
   const { seasonFactors, ...rest } = parsed.data;
   const before = await prisma.destination.findUnique({ where: { id: req.params.id }, select: { pairingId: true } });
+  // A trip that hasn't ended yet can't be marked as traveled.
+  if (rest.status === "VISITED") {
+    const upcoming = await prisma.trip.findFirst({ where: { destinationId: req.params.id, OR: [{ endDate: { gte: new Date() } }, { endDate: null, startDate: { gte: new Date() } }] }, select: { title: true, endDate: true, startDate: true } });
+    if (upcoming) return res.status(400).json({ error: `"${upcoming.title}" hasn't happened yet, so it can't be marked as traveled.` });
+  }
   // Marking a place as traveled takes it off the board and out of any combined trip.
   if (rest.status === "VISITED") Object.assign(rest, { planYear: null, planSeason: null, pairingId: null, pinned: false });
   const updated = await prisma.destination.update({ where: { id: req.params.id }, data: { ...rest, ...(seasonFactors === undefined ? {} : { seasonFactors: seasonFactors === null ? Prisma.DbNull : seasonFactors }) } });

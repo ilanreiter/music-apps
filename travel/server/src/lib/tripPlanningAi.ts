@@ -3,14 +3,14 @@ import { getAnthropicClient, AI_MODEL } from "./anthropic";
 // The SDK's types lag the API; extended reasoning is switched off so short JSON answers are not starved of tokens.
 const NO_THINKING = { thinking: { type: "disabled" } } as object;
 
-export async function askJson(prompt: string, maxTokens = 8000): Promise<any> {
+export async function askJson(prompt: string, maxTokens = 8000, timeoutMs = 100_000): Promise<any> {
   const client = getAnthropicClient();
   if (!client) throw new Error("AI is not configured. Set ANTHROPIC_API_KEY in the server environment.");
   const response = await client.messages.create({
     model: AI_MODEL, max_tokens: maxTokens, ...NO_THINKING,
     system: "You produce only valid JSON when asked to. No markdown fences, no commentary.",
     messages: [{ role: "user", content: prompt }],
-  }, { timeout: 100_000, maxRetries: 0 });
+  }, { timeout: timeoutMs, maxRetries: 0 });
   const block = response.content.find((b) => b.type === "text");
   const text = block && "text" in block ? block.text : "";
   const m = text.match(/\{[\s\S]*\}/);

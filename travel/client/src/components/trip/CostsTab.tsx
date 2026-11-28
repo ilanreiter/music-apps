@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { CalendarClock, CheckCircle2, Plus, Trash2 } from "lucide-react";
+import { CalendarClock, CheckCircle2, Loader2, Plus, RefreshCw, Sparkles, Trash2, Undo2, X } from "lucide-react";
 import { api } from "../../lib/api";
 import { BudgetLine, Trip, TripItem } from "../../types";
 import { BUDGET_CATEGORIES, CATEGORY_TONE, budgetCategoryForItem, categoryLabel } from "../../lib/costCategories";
@@ -33,9 +33,81 @@ function Stat({ label, value, sub, tone }: { label: string; value: string; sub?:
   );
 }
 
+interface Prediction { key: string; kind: "gap" | "extra"; category: string; label: string; amount: number; reason: string; dates?: string[] }
+interface Forecast {
+  ready: boolean; at: string | null; running: boolean; travelers: number; total: number; changedSince: number;
+  rates: { lodgingPerNight: number; breakfast: number; lunch: number; dinner: number; currency: string; basis: string } | null;
+  predictions: Prediction[]; dismissed: Prediction[]; covered: { item: string; summary: string }[];
+}
+
+/** Costs that aren't booked or listed yet but probably will be: uncovered nights and meals, and one-off extras. */
+function Predicted({ tripId, f, busy, refresh, act }: { tripId: string; f: Forecast | null; busy: boolean; refresh: () => void; act: (key: string, what: "accept" | "dismiss" | "restore") => void }) {
+  const [showDismissed, setShowDismissed] = useState(false);
+  const [showBasis, setShowBasis] = useState(false);
+  const Row = ({ p, dismissed }: { p: Prediction; dismissed?: boolean }) => (
+    <div className={`flex flex-wrap items-start gap-3 px-4 py-2 text-sm ${dismissed ? "opacity-60" : ""}`}>
+      <span className="min-w-0 flex-1"><span className="font-medium">{p.label}</span>
+        <span className="block text-xs text-slate-500">{p.reason}</span></span>
+      <Badge tone={CATEGORY_TONE[p.category as Cat] ?? "slate"}>{categoryLabel((p.category as Cat) ?? "OTHER")}</Badge>
+      <span className="w-24 text-right tabular-nums text-slate-600 dark:text-slate-300">≈ {money(p.amount)}</span>
+      {dismissed
+        ? <button type="button" onClick={() => act(p.key, "restore")} className="flex items-center gap-1 text-xs text-brand-600 hover:underline"><Undo2 className="h-3.5 w-3.5" />Restore</button>
+        : <span className="flex items-center gap-2">
+            <button type="button" onClick={() => act(p.key, "accept")} title="Add it to Other costs, where you can edit it" className="text-xs font-medium text-brand-600 hover:underline">Accept</button>
+            <button type="button" onClick={() => act(p.key, "dismiss")} aria-label={`Dismiss ${p.label}`} title="Not needed" className="text-slate-400 hover:text-red-600"><X className="h-4 w-4" /></button>
+          </span>}
+    </div>
+  );
+  return (
+    <section>
+      <div className="mb-1.5 flex flex-wrap items-center gap-2">
+        <h3 className="flex items-center gap-1.5 font-semibold"><Sparkles className="h-4 w-4 text-violet-500" />Predicted, not booked yet</h3>
+        {f?.ready && <span className="text-xs text-slate-400">forecast {new Date(f.at!).toLocaleDateString()}</span>}
+        <Button variant="secondary" className="ml-auto" onClick={refresh} disabled={busy || f?.running}>
+          {busy || f?.running ? <Loader2 className="mr-1.5 h-4 w-4 animate-spin" /> : <RefreshCw className="mr-1.5 h-4 w-4" />}{f?.ready ? "Refresh forecast" : "Forecast remaining costs"}
+        </Button>
+      </div>
+      {busy && <p className="mb-1.5 text-xs text-slate-500">Reading the bookings and documents for what they include. This can take a minute or two.</p>}
+      {f?.ready && f.changedSince > 0 && !busy && <p className="mb-1.5 text-xs text-amber-600">{f.changedSince} booking{f.changedSince === 1 ? " was" : "s were"} added or changed since the forecast. Refresh it to read what {f.changedSince === 1 ? "it includes" : "they include"}.</p>}
+      {!f?.ready ? (
+        <Card className="p-4 text-sm text-slate-500">Works out what's still likely to cost money: nights and meals that no booking includes (read from your bookings and their documents), plus extras like visas, tips and transfers.</Card>
+      ) : f.predictions.length === 0 ? (
+        <Card className="p-4 text-sm text-slate-500">Nothing else predicted: every night and meal is covered and no extras are expected.</Card>
+      ) : (
+        <Card className="divide-y divide-slate-100 dark:divide-slate-800">{f.predictions.map((p) => <Row key={p.key} p={p} />)}</Card>
+      )}
+      {f?.ready && (
+        <div className="mt-1.5 flex flex-wrap gap-x-4 gap-y-1 text-xs">
+          {f.dismissed.length > 0 && <button type="button" onClick={() => setShowDismissed((v) => !v)} className="text-brand-600 hover:underline">{showDismissed ? "Hide" : "Show"} dismissed ({f.dismissed.length})</button>}
+          <button type="button" onClick={() => setShowBasis((v) => !v)} className="text-brand-600 hover:underline">{showBasis ? "Hide" : "What the bookings include and the rates used"}</button>
+        </div>
+      )}
+      {showDismissed && f && f.dismissed.length > 0 && <Card className="mt-1.5 divide-y divide-slate-100 dark:divide-slate-800">{f.dismissed.map((p) => <Row key={p.key} p={p} dismissed />)}</Card>}
+      {showBasis && f?.rates && (
+        <Card className="mt-1.5 space-y-2 p-4 text-xs text-slate-600 dark:text-slate-300">
+          {f.covered.length > 0 ? <ul className="list-disc space-y-0.5 pl-4">{f.covered.map((c, k) => <li key={k}><b className="font-medium">{c.item}</b>: {c.summary}</li>)}</ul> : <p>No booking was found to include nights or meals.</p>}
+          <p>Rates: about {money(f.rates.lodgingPerNight)} a night; {money(f.rates.breakfast)} breakfast, {money(f.rates.lunch)} lunch, {money(f.rates.dinner)} dinner a person ({f.travelers} travelers). {f.rates.basis}</p>
+          <p className="text-slate-400">Meals and nights spent in transit, or before leaving and after getting home, aren't counted.</p>
+        </Card>
+      )}
+    </section>
+  );
+}
+
 /** What the trip costs: what's paid, what's booked but still owed, what's not booked yet, and other costs. */
 export default function CostsTab({ trip, reload }: { trip: Trip; reload: () => void }) {
   const c = tripCosts(trip.items, trip.budgetLines);
+  const [fc, setFc] = useState<Forecast | null>(null);
+  const [busy, setBusy] = useState(false);
+  const loadFc = () => api.get<Forecast>(`/trips/${trip.id}/forecast`).then(setFc).catch(() => {});
+  useEffect(() => { loadFc(); }, [trip]);  // eslint-disable-line react-hooks/exhaustive-deps
+  const refreshFc = async () => {
+    setBusy(true); setError("");
+    try { await api.post(`/trips/${trip.id}/forecast/refresh`, {}); await loadFc(); } catch (e: any) { setError(e.message); } finally { setBusy(false); }
+  };
+  const actFc = (key: string, what: "accept" | "dismiss" | "restore") => run(api.post(`/trips/${trip.id}/forecast/${encodeURIComponent(key)}/${what}`, {}));
+  const predicted = fc?.ready ? fc.total : 0;
+  const total = c.total + predicted;
   const [showPaid, setShowPaid] = useState(false);
   const [form, setForm] = useState({ category: "OTHER" as Cat, label: "", estimated: "", actual: "" });
   const [error, setError] = useState("");
@@ -60,27 +132,29 @@ export default function CostsTab({ trip, reload }: { trip: Trip; reload: () => v
     await run(api.post(`/trips/${trip.id}/budget`, { category: form.category, label: form.label.trim(), estimated: Number(form.estimated || 0), actual: form.actual ? Number(form.actual) : null }));
     setForm((f) => ({ ...f, label: "", estimated: "", actual: "" }));
   };
-  const pct = c.total ? Math.round((c.paid / c.total) * 100) : 0;
+  const pct = total ? Math.round((c.paid / total) * 100) : 0;
 
   return (
     <div className="space-y-5">
       {error && <p className="text-sm text-red-600">{error}</p>}
       <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
-        <Stat label="Estimated total" value={money(c.total)} sub="everything priced on this trip" />
+        <Stat label="Estimated total" value={money(total)} sub={predicted ? `incl. ${money(predicted)} predicted` : "everything priced on this trip"} />
         <Stat label="Paid" value={money(c.paid)} sub={c.total ? `${pct}% of the total` : undefined} tone="text-emerald-600" />
         <Stat label="Booked, still to pay" value={money(c.owed)} sub={`${c.owedItems.length} booking${c.owedItems.length === 1 ? "" : "s"}`} tone={c.owed ? "text-amber-600" : undefined} />
-        <Stat label="Not booked yet" value={money(c.planned)} sub="estimates and other costs" />
+        <Stat label="Not booked yet" value={money(c.planned + predicted)} sub={predicted ? `${money(predicted)} predicted · ${money(c.planned)} listed` : "estimates and other costs"} />
       </div>
-      {c.total > 0 && (
-        <div className="flex h-2 overflow-hidden rounded-full bg-slate-100 dark:bg-slate-800" title="Paid · booked, still to pay · not booked yet">
-          <div className="bg-emerald-500" style={{ width: `${(c.paid / c.total) * 100}%` }} />
-          <div className="bg-amber-400" style={{ width: `${(c.owed / c.total) * 100}%` }} />
+      {total > 0 && (
+        <div className="flex h-2 overflow-hidden rounded-full bg-slate-100 dark:bg-slate-800" title="Paid · booked, still to pay · listed, not booked · predicted">
+          <div className="bg-emerald-500" style={{ width: `${(c.paid / total) * 100}%` }} />
+          <div className="bg-amber-400" style={{ width: `${(c.owed / total) * 100}%` }} />
+          <div className="bg-slate-300 dark:bg-slate-600" style={{ width: `${(c.planned / total) * 100}%` }} />
+          <div className="bg-violet-300 dark:bg-violet-700" style={{ width: `${(predicted / total) * 100}%` }} />
         </div>
       )}
 
       <section>
         <h3 className="mb-1.5 flex items-center gap-1.5 font-semibold"><CalendarClock className="h-4 w-4 text-slate-400" />Still to pay</h3>
-        {upcoming.length === 0 ? <Card className="p-4 text-sm text-slate-500">Nothing left to pay on the itinerary.</Card> : (
+        {upcoming.length === 0 ? <Card className="p-4 text-sm text-slate-500">Nothing booked or listed is left to pay. See the predictions below for what may still come.</Card> : (
           <Card className="divide-y divide-slate-100 dark:divide-slate-800">
             {[...months].map(([m, list]) => (
               <div key={m}>
@@ -100,6 +174,8 @@ export default function CostsTab({ trip, reload }: { trip: Trip; reload: () => v
         )}
         {unpriced.length > 0 && <p className="mt-1.5 text-xs text-slate-500">{unpriced.length} flight{unpriced.length === 1 ? "" : "s"}, drive{unpriced.length === 1 ? "" : "s"} or stay{unpriced.length === 1 ? "" : "s"} have no cost yet; add it on the Itinerary or Bookings tab to include them.</p>}
       </section>
+
+      <Predicted tripId={trip.id} f={fc} busy={busy} refresh={refreshFc} act={actFc} />
 
       <section>
         <button type="button" onClick={() => setShowPaid((v) => !v)} className="mb-1.5 flex items-center gap-1.5 font-semibold">

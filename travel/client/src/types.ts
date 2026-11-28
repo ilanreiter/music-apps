@@ -189,6 +189,6 @@ export interface RoadmapDest {
   suggestedYear: number | null; suggestedSeason: string | null; suggestedPriority: number | null; pinned: boolean; seasonFactors?: Record<string, number> | null;
   _count: { trips: number }; trips: { id: string }[];
   /** Set once the destination's trip has real dates: those dates and the trip's own money. */
-  trip?: { id: string; startDate: string; endDate: string; days: number; estimate: number; booked: number; paid: number } | null;
+  trip?: { id: string; startDate: string; endDate: string; days: number; estimate: number; booked: number; paid: number; predicted?: number } | null;
 }
 export interface RoadmapData { settings: RoadmapSettings; pairings: Pairing[]; destinations: RoadmapDest[] }

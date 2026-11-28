@@ -54,6 +54,9 @@ function TripFacts({ t }: { t: NonNullable<RoadmapDest["trip"]> }) {
   );
 }
 
+/** A card whose trip hasn't ended yet can't be marked as already traveled. */
+const upcoming = (d: RoadmapDest) => !!d.trip && new Date(d.trip.endDate).getTime() >= Date.now();
+
 const difficultyLevel = (m: string | null) => Math.max(0, MOBILITY.indexOf(m ?? "")) + (m ? 1 : 0);
 
 export function Card_({ d, rank, cellSeason, overlay, onPin, conflicts, onVisited, onRemove, onEstimate, estimating }: { d: RoadmapDest; rank: number; cellSeason: string | null; overlay?: boolean; onPin?: () => void; conflicts?: string[]; onVisited?: () => void; onRemove?: () => void; onEstimate?: () => void; estimating?: boolean }) {
@@ -87,7 +90,7 @@ export function Card_({ d, rank, cellSeason, overlay, onPin, conflicts, onVisite
               {estimating ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Sparkles className="h-3.5 w-3.5" />}
             </button>
           )}
-          {onVisited && (
+          {onVisited && !upcoming(d) && (
             <button type="button" onPointerDown={(e) => e.stopPropagation()} onClick={(e) => { e.stopPropagation(); onVisited(); }} title="Mark as already traveled"
               className="rounded p-0.5 opacity-0 transition-opacity group-hover:opacity-100 focus:opacity-100 hover:bg-slate-100 dark:hover:bg-slate-800 hover:text-green-600"><Check className="h-3.5 w-3.5" /></button>
           )}
@@ -169,7 +172,7 @@ export function GroupCard({ members, name, overlay, onPin, onSplit, onOpenMember
               {estimating ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Sparkles className="h-3.5 w-3.5" />}
             </button>
           )}
-          {onVisited && (
+          {onVisited && !members.some(upcoming) && (
             <button type="button" onPointerDown={(e) => e.stopPropagation()} onClick={(e) => { e.stopPropagation(); onVisited(); }} title="Mark all as already traveled"
               className="rounded p-0.5 opacity-0 transition-opacity group-hover:opacity-100 focus:opacity-100 hover:bg-slate-100 dark:hover:bg-slate-800 hover:text-green-600"><Check className="h-3.5 w-3.5" /></button>
           )}
@@ -548,6 +551,8 @@ export default function Dashboard() {
     setTimeout(() => setNote(""), 15000);
   };
   const markVisited = async (items: RoadmapDest[]) => {
+    const notYet = items.filter(upcoming);
+    if (notYet.length) { setError(`${notYet.map((d) => d.name).join(", ")} ${notYet.length === 1 ? "has a trip that hasn't" : "have trips that haven't"} happened yet, so ${notYet.length === 1 ? "it" : "they"} can't be marked as traveled.`); return; }
     try {
       await Promise.all(items.map((d) => api.patch(`/roadmap/destinations/${d.id}`, { status: "VISITED" })));
       await load();
@@ -815,7 +820,7 @@ function RowHeader({ y, s }: { y: ReturnType<typeof summarize>[number]; s: Roadm
 }
 
 /** The side pane's view of a dated trip: its real dates and money, with a way into its Costs tab. */
-function TripPanel({ t }: { t: NonNullable<RoadmapDest["trip"]> }) {
+function TripPanel({ t, slot }: { t: NonNullable<RoadmapDest["trip"]>; slot: string | null }) {
   const left = Math.max(0, t.estimate - t.paid);
   const Row = ({ k, v, tone }: { k: string; v: string; tone?: string }) => <div className="flex justify-between"><dt className="text-slate-500">{k}</dt><dd className={`font-semibold tabular-nums ${tone ?? ""}`}>{v}</dd></div>;
   return (
@@ -826,9 +831,10 @@ function TripPanel({ t }: { t: NonNullable<RoadmapDest["trip"]> }) {
         <Row k="Estimated total" v={fmt(t.estimate)} />
         <Row k={`Paid${t.estimate ? ` (${Math.round((t.paid / t.estimate) * 100)}%)` : ""}`} v={fmt(t.paid)} tone="text-emerald-700 dark:text-emerald-400" />
         <Row k="Still to pay" v={fmt(left)} tone={left ? "text-amber-600" : undefined} />
+        {!!t.predicted && <Row k="of which predicted" v={fmt(t.predicted)} tone="text-violet-600 dark:text-violet-400" />}
       </dl>
       <Link to={`/trips/${t.id}?tab=Costs`} className="mt-2 inline-block text-xs font-medium text-brand-600 hover:underline">Open the trip's costs →</Link>
-      <p className="mt-1 text-xs text-slate-500">The trip's dates and costs replace the planning estimates.</p>
+      <p className="mt-1 text-xs text-slate-500">The trip is scheduled{slot ? `, shown on the board in ${slot}` : ""} and held in place. Its dates and costs replace the planning estimates; change them on the trip.</p>
     </div>
   );
 }
@@ -850,8 +856,8 @@ function Drawer({ d, s, onClose, patch, openTrip, onRemove, onVisited, onPlanAga
           <h2 className="text-lg font-display font-semibold">{d.name}</h2>
           <button onClick={onClose} aria-label="Close" className="text-slate-400 hover:text-slate-700"><X className="h-5 w-5" /></button>
         </div>
-        {d.trip && <TripPanel t={d.trip} />}
-        <div className="grid grid-cols-2 gap-3">
+        {d.trip && <TripPanel t={d.trip} slot={d.planYear ? `${d.planSeason ?? ""} ${d.planYear}`.trim() : null} />}
+        {!d.trip && <div className="grid grid-cols-2 gap-3">
           <Field label="Year"><Select value={d.planYear ?? ""} onChange={(e) => patch(d.id, { planYear: e.target.value ? Number(e.target.value) : null })}>
             <option value="">Unscheduled</option>{years.map((y) => <option key={y}>{y}</option>)}</Select></Field>
           <Field label="Planned season"><Select value={d.planSeason ?? ""} onChange={(e) => patch(d.id, { planSeason: e.target.value || null })}>
@@ -867,7 +873,7 @@ function Drawer({ d, s, onClose, patch, openTrip, onRemove, onVisited, onPlanAga
           </>}
           <Field label="Difficulty"><Select value={d.mobility ?? ""} onChange={(e) => patch(d.id, { mobility: e.target.value || null })}>
             <option value="">—</option>{MOBILITY.map((x) => <option key={x}>{x}</option>)}</Select></Field>
-        </div>
+        </div>}
         {!d.trip && <div className="mt-3">
           <div className="text-xs text-slate-500 mb-1">Seasonal price vs. best season (%) — applied to the planned season</div>
           <div className="grid grid-cols-4 gap-2">
@@ -879,7 +885,7 @@ function Drawer({ d, s, onClose, patch, openTrip, onRemove, onVisited, onPlanAga
             ))}
           </div>
         </div>}
-        <label className="mt-3 flex items-center gap-2 text-sm"><input type="checkbox" checked={d.pinned} onChange={(e) => patch(d.id, { pinned: e.target.checked })} />Pin in place (reset leaves it alone)</label>
+        {!d.trip && <label className="mt-3 flex items-center gap-2 text-sm"><input type="checkbox" checked={d.pinned} onChange={(e) => patch(d.id, { pinned: e.target.checked })} />Pin in place (reset leaves it alone)</label>}
         <label className="mt-2 flex items-center gap-2 text-sm"><input type="checkbox" checked={d.isFar} onChange={(e) => patch(d.id, { isFar: e.target.checked })} />Long-haul (counts toward the far-trip limit)</label>
         {!d.trip && <div className="mt-4 rounded-md bg-slate-50 dark:bg-slate-800/60 p-3 text-sm">Total estimated cost <b className="float-right tabular-nums">{fmt(destCost(d))}</b></div>}
         {d.notes && <p className="mt-4 text-sm text-slate-600 dark:text-slate-300">{d.notes}</p>}
@@ -890,7 +896,7 @@ function Drawer({ d, s, onClose, patch, openTrip, onRemove, onVisited, onPlanAga
         <div className="mt-2 grid grid-cols-2 gap-2">
           {d.status === "VISITED"
             ? <Button variant="secondary" onClick={onPlanAgain}><Undo2 className="h-4 w-4 mr-1.5" />Plan again</Button>
-            : <Button variant="secondary" onClick={onVisited}><Check className="h-4 w-4 mr-1.5" />Already traveled</Button>}
+            : upcoming(d) ? <span /> : <Button variant="secondary" onClick={onVisited}><Check className="h-4 w-4 mr-1.5" />Already traveled</Button>}
           <Button variant="danger" onClick={onRemove}><Trash2 className="h-4 w-4 mr-1.5" />Remove</Button>
         </div>
       </motion.aside>

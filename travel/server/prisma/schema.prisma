@@ -143,6 +143,28 @@ model Trip {
   imports       TripImport[]
   documents     TripDocument[]
   insurance     InsurancePolicy[]
+  forecasts     CostForecast[]
+  // Cost-forecast rates for this trip (per room-night, per person per meal) and when the forecast last ran.
+  forecastRates Json?
+  forecastAt    DateTime?
+}
+
+// A predicted cost: a one-off extra suggested by the forecast (visa, tips, transfers…),
+// or a dismissal of a predicted gap ("gap:dinner"). Accepted predictions become budget lines.
+model CostForecast {
+  id        String   @id @default(cuid())
+  tripId    String
+  trip      Trip     @relation(fields: [tripId], references: [id], onDelete: Cascade)
+  key       String
+  category  String   @default("OTHER")
+  label     String
+  amount    Float    @default(0)
+  reason    String?
+  status    String   @default("SUGGESTED") // SUGGESTED | DISMISSED
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@unique([tripId, key])
 }
 
 model TripItem {
@@ -186,6 +208,9 @@ model TripItem {
   paid            Boolean       @default(false)
   // Whose booking it is when several travelers each hold their own ticket for the same flight/stay.
   traveler        String?
+  // What a booking covers, read from its documents by the cost forecast:
+  // { days: [{ date, lodging, breakfast, lunch, dinner }], summary }
+  includes        Json?
   createdAt       DateTime      @default(now())
   updatedAt       DateTime      @updatedAt
 }
@@ -198,6 +223,7 @@ model BudgetLine {
   label       String
   estimated   Float          @default(0)
   actual      Float?
+  forecastKey String?        // set when the line was accepted from the cost forecast
   currency    String         @default("USD")
   createdAt   DateTime       @default(now())
   updatedAt   DateTime       @updatedAt
