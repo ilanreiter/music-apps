@@ -1,11 +1,11 @@
 import { useNavigate } from "react-router-dom";
-import SourceLink from "../SourceLink";
+import ItemRefs from "./ItemRefs";
 import { useEffect, useState } from "react";
 import { FileText, Loader2, Mail, Plus, Trash2 } from "lucide-react";
 import { api } from "../../lib/api";
 import { BookingAgent, BookingStatus, Traveler, Trip, TripItem, TripItemType } from "../../types";
 import { Badge, BadgeSelect, Button, Card, Input, Select, Textarea } from "../ui";
-import { BOOKING_STATUSES, BOOKING_TONE, dateToIso, daysFromNow, isBookable, isBooked, isoToDate, money, readDocumentText, shortDate } from "./shared";
+import { BOOKING_STATUSES, BOOKING_TONE, coveringBooking, dateToIso, daysFromNow, isBookable, isBooked, isoToDate, money, needsBooking, readDocumentText, shortDate } from "./shared";
 
 interface Extracted {
   type: TripItemType; title: string; provider: string | null; confirmationNo: string | null; startAt: string | null; endAt: string | null;
@@ -79,18 +79,19 @@ export default function BookingsTab({ trip, agents, reload, openPanel, onPanelOp
   const dupes = duplicateIds(items);
   const removeDupes = async () => { for (const id of dupes) await api.delete(`${base}/${id}`); reload(); };
   const booked = items.filter(isBooked);
-  const todo = items.filter((i) => !isBooked(i) && i.bookingStatus !== "CANCELLED");
+  const included = items.filter((i) => !!coveringBooking(i, trip.items));
+  const todo = items.filter((i) => needsBooking(i, trip.items));
   const total = booked.reduce((t, i) => t + (i.cost ?? 0), 0);
   const paid = booked.filter((i) => i.paid).reduce((t, i) => t + (i.cost ?? 0), 0);
-  const shown = (filter === "todo" ? todo : filter === "booked" ? booked : items).slice().sort((a, b) => (a.startAt ?? "9").localeCompare(b.startAt ?? "9"));
+  const shown = (filter === "todo" ? todo : filter === "booked" ? [...booked, ...included] : items).slice().sort((a, b) => (a.startAt ?? "9").localeCompare(b.startAt ?? "9"));
 
   return (
     <div className="space-y-4">
       <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
-        <Stat label="Booked" value={`${booked.length} of ${items.length}`} />
+        <Stat label="Booked" value={`${booked.length + included.length} of ${items.length}`} sub={included.length ? `${included.length} included in other bookings` : undefined} />
         <Stat label="Still to book" value={String(todo.length)} tone={todo.length ? "text-amber-600" : undefined} />
         <Stat label="Booked cost" value={money(total)} />
-        <Stat label="Paid so far" value={money(paid)} sub={total ? `${Math.round((paid / total) * 100)}%` : undefined} />
+        <Stat label="Bookings paid" value={money(paid)} sub={total ? `${Math.round((paid / total) * 100)}%` : undefined} />
       </div>
 
       <div className="flex flex-wrap items-center gap-2">
@@ -130,17 +131,19 @@ export default function BookingsTab({ trip, agents, reload, openPanel, onPanelOp
                 return (
                   <tr key={i.id} className={i.bookingStatus === "CANCELLED" ? "opacity-50" : ""}>
                     <td className="p-3 align-top">
-                      <div className="font-medium">{i.title} <SourceLink inboxId={i.sourceInboxId} className="ml-1 align-middle" /></div>
+                      <div className="font-medium">{i.title}</div>
                       <div className="text-xs text-slate-500">{[i.type[0] + i.type.slice(1).toLowerCase(), i.provider, i.bookingAgent?.name, i.location].filter(Boolean).join(" · ")}</div>
                       <div className="mt-0.5 flex items-center gap-1 text-xs text-slate-500">for
                         <RefInput value={i.traveler ?? ""} onSave={(v) => patch(i, { traveler: v || null })} placeholder="Add traveler name" label="Traveler" list="trip-travelers" wide />
                       </div>
-                      {i.bookingUrl && <a href={i.bookingUrl} target="_blank" rel="noreferrer" className="text-xs text-brand-600 hover:underline">Open booking</a>}
+                      <ItemRefs item={i} className="mt-0.5 max-w-md" />
                     </td>
                     <td className="p-3 align-top whitespace-nowrap text-slate-600 dark:text-slate-300">{when(i, !!trip.startDate)}</td>
                     <td className="p-3 align-top"><RefInput value={i.confirmationNo ?? ""} onSave={(v) => patch(i, { confirmationNo: v || null })} /></td>
                     <td className="p-3 align-top text-right tabular-nums">{money(i.cost, i.currency)}</td>
-                    <td className="p-3 align-top"><BadgeSelect value={i.bookingStatus} tone={BOOKING_TONE[i.bookingStatus]} options={BOOKING_STATUSES} onChange={(v) => patch(i, { bookingStatus: v })} /></td>
+                    <td className="p-3 align-top">{(() => { const cover = coveringBooking(i, trip.items); return cover
+                      ? <span className="text-xs text-emerald-700 dark:text-emerald-400" title="Already taken care of by this booking">Included in {cover.title}</span>
+                      : <BadgeSelect value={i.bookingStatus} tone={BOOKING_TONE[i.bookingStatus]} options={BOOKING_STATUSES} onChange={(v) => patch(i, { bookingStatus: v })} />; })()}</td>
                     <td className="p-3 align-top">
                       <input type="date" value={isoToDate(i.freeCancelUntil)} onChange={(e) => patch(i, { freeCancelUntil: dateToIso(e.target.value) })} aria-label="Free cancellation until"
                         className="rounded border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-1.5 py-0.5 text-xs" />

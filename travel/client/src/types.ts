@@ -69,6 +69,10 @@ export interface TripItem {
   freeCancelUntil?: string | null;
   paid?: boolean;
   traveler?: string | null;
+  /** More about the entry from the trip's documents. */
+  details?: { text: string; docId: string | null; docName: string | null; mime: string | null; url: string | null; at: string } | null;
+  /** What a booking covers (from the cost forecast): nights and meals per date. */
+  includes?: { days: { date: string; lodging?: boolean; breakfast?: boolean; lunch?: boolean; dinner?: boolean }[]; summary?: string | null } | null;
 }
 
 export interface ChecklistItem {
@@ -189,6 +193,8 @@ export interface RoadmapDest {
   suggestedYear: number | null; suggestedSeason: string | null; suggestedPriority: number | null; pinned: boolean; seasonFactors?: Record<string, number> | null;
   _count: { trips: number }; trips: { id: string }[];
   /** Set once the destination's trip has real dates: those dates and the trip's own money. */
+  /** Set for an undated trip whose costs have been forecast: that total replaces the planning estimate. */
+  forecast?: { total: number; days: number | null; assumed: boolean } | null;
   trip?: { id: string; startDate: string; endDate: string; days: number; estimate: number; booked: number; paid: number; predicted?: number } | null;
 }
 export interface RoadmapData { settings: RoadmapSettings; pairings: Pairing[]; destinations: RoadmapDest[] }

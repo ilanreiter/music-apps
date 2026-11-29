@@ -1,6 +1,7 @@
 import { Router } from "express";
 import { prisma } from "../db";
 import { CATEGORIES, forecastFor, refreshForecast } from "../lib/forecast";
+import { detailsRunning, refreshItemDetails } from "../lib/itemDetails";
 
 const router = Router({ mergeParams: true });
 const tripId = (req: any) => (req.params as Record<string, string>).tripId as string;
@@ -21,6 +22,13 @@ router.post("/refresh", async (req, res) => {
   catch (e: any) { res.status(400).json({ error: String(e?.message ?? e).slice(0, 300) }); }
   finally { running.delete(id); }
 });
+
+// "More details" for itinerary entries, read from the trip's documents.
+router.post("/details", async (req, res) => {
+  try { res.json(await refreshItemDetails(tripId(req))); }
+  catch (e: any) { res.status(400).json({ error: String(e?.message ?? e).slice(0, 300) }); }
+});
+router.get("/details/status", (req, res) => res.json({ running: detailsRunning(tripId(req)) }));
 
 // Accepting turns the prediction into an "other cost" the user can edit; deleting that line brings the prediction back.
 router.post("/:key/accept", async (req, res) => {

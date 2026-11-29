@@ -1,0 +1,1 @@
+ALTER TABLE "TripItem" ADD COLUMN "details" JSONB;

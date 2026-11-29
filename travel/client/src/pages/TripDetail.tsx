@@ -7,7 +7,7 @@ import { BookingAgent, BookingStatus, BudgetLine, Conflict, RoadmapData, Roadmap
 import { Badge, BadgeSelect, Button, Card, Input, Label, PageHeader, Select, Textarea } from "../components/ui";
 import TripSetup from "../components/TripSetup";
 import OverviewTab, { PlanTab } from "../components/trip/OverviewTab";
-import ScheduleTab from "../components/trip/ScheduleTab";
+import ItemForm from "../components/trip/ItemForm";
 import BookingsTab from "../components/trip/BookingsTab";
 import ChecklistTab from "../components/trip/ChecklistTab";
 import PlacesImport from "../components/trip/PlacesImport";
@@ -20,12 +20,14 @@ import { Card_, GroupCard } from "./Dashboard";
 import { AlertTriangleIcon } from "../components/icons";
 import type { MapPoint } from "../components/RouteMap";
 import { colorForDay } from "../lib/dayColors";
+import { coveringBooking } from "../lib/tripCosts";
 import { BUDGET_CATEGORIES, CATEGORY_TONE, budgetCategoryForItem, categoryLabel } from "../lib/costCategories";
 import CostsTab from "../components/trip/CostsTab";
+import ItemRefs from "../components/trip/ItemRefs";
 
 const RouteMap = lazyWithReload(() => import("../components/RouteMap"));
 
-const TABS: PlanTab[] = ["Overview", "Itinerary", "Schedule", "Bookings", "Insurance", "Checklist", "Route", "Costs", "Resources", "Documents"];
+const TABS: PlanTab[] = ["Overview", "Itinerary", "Bookings", "Insurance", "Checklist", "Route", "Costs", "Resources", "Documents"];
 type Tab = PlanTab;
 
 const BOOKING_TONE: Record<BookingStatus, string> = {
@@ -37,11 +39,15 @@ const BOOKING_TONE: Record<BookingStatus, string> = {
   CANCELLED: "red",
 };
 
+// Entry times are the destination's wall-clock time kept in UTC fields (a 9:00 activity is 09:00Z), so days and times
+// are read with UTC getters; the browser's own zone would shift them (9:00 showing as 4:00 AM five hours behind UTC).
 function startOfDay(iso: string) {
-  const d = new Date(iso);
-  d.setHours(0, 0, 0, 0);
-  return d.getTime();
+  return Date.parse(iso.slice(0, 10) + "T00:00:00Z");
 }
+const clockOf = (iso: string) => {
+  const d = new Date(iso), h = d.getUTCHours(), m = d.getUTCMinutes();
+  return `${h % 12 === 0 ? 12 : h % 12}:${String(m).padStart(2, "0")} ${h >= 12 ? "PM" : "AM"}`;
+};
 
 // When the trip has no real start date, item times are anchored to a fixed
 // placeholder date server-side (see tripItems.ts) purely to preserve
@@ -49,7 +55,7 @@ function startOfDay(iso: string) {
 // be shown to the user, only the clock time.
 function formatItemTime(trip: Trip, iso: string): string {
   const d = new Date(iso);
-  if (trip.startDate) return d.toLocaleString();
+  if (trip.startDate) return `${d.toLocaleDateString("en-US", { month: "short", day: "numeric", timeZone: "UTC" })}, ${clockOf(iso)}`;
   // Undated trips anchor items to a fixed placeholder UTC date purely to
   // preserve time-of-day (see UNDATED_TRIP_ANCHOR in tripItems.ts) — that
   // clock time was set as UTC server-side, so it must be read back with the
@@ -118,7 +124,7 @@ export default function TripDetail() {
   const [conflicts, setConflicts] = useState<Conflict[]>([]);
   const [agents, setAgents] = useState<BookingAgent[]>([]);
   const [params] = useSearchParams();
-  const tabParam = (params.get("tab") === "Budget" ? "Costs" : params.get("tab")) as Tab | null;  // the old Budget tab is now Costs
+  const tabParam = (({ Budget: "Costs", Schedule: "Itinerary" } as Record<string, string>)[params.get("tab") ?? ""] ?? params.get("tab")) as Tab | null;  // old Budget → Costs; Schedule is now part of Itinerary
   const [tab, setTab] = useState<Tab>(tabParam && TABS.includes(tabParam) ? tabParam : "Overview");
   // search results link to a tab (?tab=Bookings); follow it when it changes on the same trip page
   useEffect(() => { if (tabParam && TABS.includes(tabParam)) setTab(tabParam); }, [tabParam, id]);
@@ -212,11 +218,10 @@ export default function TripDetail() {
       </div>
 
       {tab === "Overview" && <OverviewTab trip={trip} goTo={setTab} onImportBookings={importBookings} mapPoints={overviewPoints} />}
-      {tab === "Schedule" && <ScheduleTab trip={trip} conflicts={conflicts} />}
       {tab === "Bookings" && <BookingsTab trip={trip} agents={agents} reload={load} openPanel={bookingsPanel} onPanelOpened={() => setBookingsPanel("")} />}
       {tab === "Checklist" && <ChecklistTab trip={trip} reload={load} />}
       {tab === "Itinerary" && (
-        <ItineraryTab trip={trip} agents={agents} reload={load} showForm={showItemForm} setShowForm={setShowItemForm} onImportBookings={importBookings} />
+        <ItineraryTab trip={trip} agents={agents} conflicts={conflicts} reload={load} showForm={showItemForm} setShowForm={setShowItemForm} onImportBookings={importBookings} />
       )}
       {tab === "Route" && <RouteTab trip={trip} reload={load} />}
       {tab === "Documents" && <DocumentsTab tripId={trip.id} />}
@@ -353,6 +358,7 @@ function RouteTab({ trip, reload }: { trip: Trip; reload: () => void }) {
 function ItineraryTab({
   trip,
   agents,
+  conflicts,
   reload,
   showForm,
   setShowForm,
@@ -360,60 +366,50 @@ function ItineraryTab({
 }: {
   trip: Trip;
   agents: BookingAgent[];
+  conflicts: Conflict[];
   reload: () => void;
   showForm: boolean;
   setShowForm: (v: boolean) => void;
   onImportBookings: () => void;
 }) {
-  const [type, setType] = useState<TripItemType>("TRANSPORT");
-  const [itemTitle, setItemTitle] = useState("");
-  const [provider, setProvider] = useState("");
-  const [location, setLocation] = useState("");
-  const [lat, setLat] = useState("");
-  const [lng, setLng] = useState("");
-  const [startAt, setStartAt] = useState("");
-  const [endAt, setEndAt] = useState("");
-  const [durationHours, setDurationHours] = useState("");
-  const [cost, setCost] = useState("");
-  const [bookingStatus, setBookingStatus] = useState<BookingStatus>("IDEA");
-  const [confirmationNo, setConfirmationNo] = useState("");
-  const [bookingAgentId, setBookingAgentId] = useState("");
   const [categoryFilter, setCategoryFilter] = useState<(typeof BUDGET_CATEGORIES)[number] | "ALL">("ALL");
-
-  // If a duration was given but no explicit end time, derive one from start + duration.
-  function resolveEndAt(): string {
-    if (endAt) return new Date(endAt).toISOString();
-    if (startAt && durationHours) {
-      const end = new Date(startAt);
-      end.setMinutes(end.getMinutes() + Math.round(parseFloat(durationHours) * 60));
-      return end.toISOString();
-    }
-    return "";
+  // "+" between cards: the id of the card the new entry goes after ("" = before the first card).
+  const [insertAfter, setInsertAfter] = useState<string | null>(null);
+  // Picking entries: "combine" merges ones that are really one thing (each traveler's ticket for the same flight);
+  // "move" shifts them by whole days (e.g. an imported plan whose Day 1 isn't the trip's first day).
+  const [mode, setMode] = useState<null | "combine" | "move">(null);
+  const combining = mode !== null;
+  const [picked, setPicked] = useState<string[]>([]);
+  const [busy, setBusy] = useState(false);
+  const [combineError, setCombineError] = useState("");
+  const togglePick = (id: string) => setPicked((p) => (p.includes(id) ? p.filter((x) => x !== id) : [...p, id]));
+  const startMode = (m: "combine" | "move") => { setMode(mode === m ? null : m); setPicked([]); setCombineError(""); setInsertAfter(null); };
+  async function combine(ids: string[]) {
+    setCombineError("");
+    try { await api.post(`/trips/${trip.id}/items/merge`, { ids }); setPicked([]); setMode(null); reload(); }
+    catch (e: any) { setCombineError(e.message || "Couldn't combine those entries."); }
   }
-
-  async function addItem(e: React.FormEvent) {
-    e.preventDefault();
-    const resolvedEndAt = resolveEndAt();
-    await api.post(`/trips/${trip.id}/items`, {
-      type,
-      title: itemTitle,
-      provider: provider || null,
-      location: location || null,
-      lat: lat ? parseFloat(lat) : null,
-      lng: lng ? parseFloat(lng) : null,
-      startAt: startAt ? new Date(startAt).toISOString() : null,
-      endAt: resolvedEndAt || null,
-      cost: cost ? parseFloat(cost) : null,
-      bookingStatus,
-      confirmationNo: confirmationNo || null,
-      bookingAgentId: bookingAgentId || null,
-    });
-    setItemTitle(""); setProvider(""); setLocation(""); setLat(""); setLng("");
-    setStartAt(""); setEndAt(""); setDurationHours(""); setCost(""); setConfirmationNo(""); setBookingAgentId("");
-    setBookingStatus("IDEA");
-    setShowForm(false);
-    reload();
+  async function shift(days: number) {
+    setBusy(true);
+    const by = (iso?: string | null) => (iso ? new Date(Date.parse(iso) + days * 86_400_000).toISOString() : undefined);
+    try {
+      for (const i of trip.items.filter((x) => picked.includes(x.id))) await api.patch(`/trips/${trip.id}/items/${i.id}`, { startAt: by(i.startAt), ...(i.endAt ? { endAt: by(i.endAt) } : {}), ...(i.freeCancelUntil ? { freeCancelUntil: by(i.freeCancelUntil) } : {}) });
+    } finally { setBusy(false); reload(); }
   }
+  const clash = new Set(conflicts.flatMap((c) => [c.itemAId, c.itemBId]));
+  // Day by day: each dated entry under its day's heading, then the ones with no date yet.
+  const shown = trip.items.filter((item) => categoryFilter === "ALL" || budgetCategoryForItem(item) === categoryFilter);
+  const dayKeyOf = (i: TripItem) => (i.startAt ? (trip.startDate ? i.startAt.slice(0, 10) : `#${dayNumberFor(trip, i)}`) : "");
+  const dayTitle = (i: TripItem) => {
+    const n = dayNumberFor(trip, i);
+    if (!i.startAt) return { title: "Not scheduled yet", date: "" };
+    return { title: n != null ? `Day ${n}` : "", date: trip.startDate ? new Date(i.startAt).toLocaleDateString("en-US", { weekday: "long", month: "short", day: "numeric", timeZone: "UTC" }) : "" };
+  };
+  const selectFrom = (key: string) => setPicked(shown.filter((i) => i.startAt && dayKeyOf(i) >= key && !["BOOKED", "CONFIRMED"].includes(i.bookingStatus)).map((i) => i.id));
+  // Identical copies (same kind, title and times) are almost always one booking per traveler.
+  const twinKey = (i: TripItem) => `${i.type}|${i.title.trim().toLowerCase()}|${i.startAt ?? ""}|${i.endAt ?? ""}`;
+  const twins = new Map<string, string[]>();
+  for (const i of trip.items) if (i.startAt) twins.set(twinKey(i), [...(twins.get(twinKey(i)) ?? []), i.id]);
 
   async function updateStatus(itemId: string, s: BookingStatus) {
     await api.patch(`/trips/${trip.id}/items/${itemId}`, { bookingStatus: s });
@@ -434,86 +430,7 @@ function ItineraryTab({
         <Button onClick={() => setShowForm(!showForm)}>{showForm ? "Cancel" : "+ Add item"}</Button>
       </div>
 
-      {showForm && (
-        <Card className="p-5 mb-6">
-          <form onSubmit={addItem} className="grid grid-cols-3 gap-4">
-            <div>
-              <Label>Type</Label>
-              <Select value={type} onChange={(e) => setType(e.target.value as TripItemType)}>
-                {(["TRANSPORT", "STAY", "POI", "ACTIVITY", "OTHER"] as TripItemType[]).map((t) => (
-                  <option key={t} value={t}>{t}</option>
-                ))}
-              </Select>
-            </div>
-            <div className="col-span-2">
-              <Label>Title</Label>
-              <Input value={itemTitle} onChange={(e) => setItemTitle(e.target.value)} required />
-            </div>
-            <div>
-              <Label>Provider</Label>
-              <Input value={provider} onChange={(e) => setProvider(e.target.value)} placeholder="e.g. Delta, Marriott" />
-            </div>
-            <div>
-              <Label>Location</Label>
-              <Input value={location} onChange={(e) => setLocation(e.target.value)} />
-            </div>
-            <div>
-              <Label>Cost</Label>
-              <Input type="number" step="0.01" value={cost} onChange={(e) => setCost(e.target.value)} />
-            </div>
-            <div>
-              <Label>Latitude (for POIs)</Label>
-              <Input type="number" step="any" value={lat} onChange={(e) => setLat(e.target.value)} />
-            </div>
-            <div>
-              <Label>Longitude (for POIs)</Label>
-              <Input type="number" step="any" value={lng} onChange={(e) => setLng(e.target.value)} />
-            </div>
-            <div>
-              <Label>Booking status</Label>
-              <Select value={bookingStatus} onChange={(e) => setBookingStatus(e.target.value as BookingStatus)}>
-                {(["IDEA", "RESEARCHING", "READY_TO_BOOK", "BOOKED", "CONFIRMED", "CANCELLED"] as BookingStatus[]).map((s) => (
-                  <option key={s} value={s}>{s}</option>
-                ))}
-              </Select>
-            </div>
-            <div>
-              <Label>Start</Label>
-              <Input type="datetime-local" value={startAt} onChange={(e) => setStartAt(e.target.value)} />
-            </div>
-            <div>
-              <Label>End</Label>
-              <Input type="datetime-local" value={endAt} onChange={(e) => setEndAt(e.target.value)} />
-            </div>
-            <div>
-              <Label>Or duration (hours)</Label>
-              <Input
-                type="number"
-                step="0.25"
-                min="0"
-                value={durationHours}
-                onChange={(e) => setDurationHours(e.target.value)}
-                placeholder="e.g. 1.5"
-                disabled={!!endAt}
-              />
-            </div>
-            <div>
-              <Label>Confirmation #</Label>
-              <Input value={confirmationNo} onChange={(e) => setConfirmationNo(e.target.value)} />
-            </div>
-            <div>
-              <Label>Booking agent</Label>
-              <Select value={bookingAgentId} onChange={(e) => setBookingAgentId(e.target.value)}>
-                <option value="">— none —</option>
-                {agents.map((a) => <option key={a.id} value={a.id}>{a.name}</option>)}
-              </Select>
-            </div>
-            <div className="col-span-3">
-              <Button type="submit">Add to itinerary</Button>
-            </div>
-          </form>
-        </Card>
-      )}
+      {showForm && <ItemForm trip={trip} agents={agents} onDone={() => { setShowForm(false); reload(); }} />}
 
       <div className="flex flex-wrap items-center gap-2 mb-4">
         <button
@@ -543,12 +460,33 @@ function ItineraryTab({
             </button>
           );
         })}
+        <DetailsButton tripId={trip.id} reload={reload} />
+        <Button variant="secondary" onClick={() => startMode("move")}>{mode === "move" ? "Done moving" : "Move entries"}</Button>
+        <Button variant="secondary" onClick={() => startMode("combine")}>{mode === "combine" ? "Cancel combining" : "Combine entries"}</Button>
       </div>
+      {mode && (
+        <div className="sticky top-0 z-10 mb-3 flex flex-wrap items-center gap-2 rounded-lg border border-brand-200 bg-white p-2 text-sm shadow-sm dark:border-brand-900 dark:bg-slate-900">
+          <span>{picked.length} selected</span>
+          {mode === "combine" ? (
+            <>
+              <Button disabled={picked.length < 2} onClick={() => combine(picked)}>Combine into one card</Button>
+              <span className="text-xs text-slate-500">Tick the entries that are one thing, like each traveler's ticket for the same flight. The first one ticked keeps its title; travelers, confirmation numbers and notes are joined and costs added up.</span>
+            </>
+          ) : (
+            <>
+              <Button variant="secondary" disabled={!picked.length || busy} onClick={() => shift(-1)}>1 day earlier</Button>
+              <Button variant="secondary" disabled={!picked.length || busy} onClick={() => shift(1)}>1 day later</Button>
+              <span className="text-xs text-slate-500">Tick entries, or use "Select from here on" on a day to pick everything not booked from that day onward. Times of day stay the same.</span>
+            </>
+          )}
+          {combineError && <span className="w-full text-red-600">{combineError}</span>}
+        </div>
+      )}
 
       <div className="overflow-x-auto">
         <div className={`${ITEM_ROW_MIN_WIDTH} space-y-3`}>
           <div className={`hidden sm:grid ${ITEM_ROW_GRID_COLS} gap-4 px-4 text-xs font-semibold text-slate-400 dark:text-slate-500 uppercase tracking-wide`}>
-            <div>Day</div>
+            <div>Time</div>
             <div>Category</div>
             <div>Item</div>
             <div>Duration</div>
@@ -556,20 +494,39 @@ function ItineraryTab({
             <div>Status</div>
             <div></div>
           </div>
-          {trip.items
-            .filter((item) => categoryFilter === "ALL" || budgetCategoryForItem(item) === categoryFilter)
-            .map((item) => (
-              <ItineraryItemRow
-                key={item.id}
-                trip={trip}
-                item={item}
-                day={dayNumberFor(trip, item)}
-                duration={formatDuration(item.startAt, item.endAt)}
-                updateStatus={updateStatus}
-                removeItem={removeItem}
-                reload={reload}
-              />
-            ))}
+          {categoryFilter === "ALL" && !combining && trip.items.length > 0 && <InsertSlot open={insertAfter === ""} onOpen={() => setInsertAfter("")} />}
+          {categoryFilter === "ALL" && insertAfter === "" && <ItemForm trip={trip} agents={agents} after={null} next={trip.items[0] ?? null} onCancel={() => setInsertAfter(null)} onDone={() => { setInsertAfter(null); reload(); }} />}
+          {shown.map((item, idx) => {
+            const key = dayKeyOf(item);
+            const newDay = idx === 0 || dayKeyOf(shown[idx - 1]) !== key;
+            const head = newDay ? dayTitle(item) : null;
+            return (
+              <React.Fragment key={item.id}>
+                {head && (
+                  <div className="flex items-baseline gap-2 px-1 pt-3 text-sm font-semibold">
+                    <span>{head.title}</span>
+                    {head.date && <span className="font-normal text-slate-500">{head.date}</span>}
+                    {mode === "move" && item.startAt && <button className="ml-auto text-xs font-normal text-brand-600 hover:underline" onClick={() => selectFrom(key)}>Select from here on</button>}
+                  </div>
+                )}
+                <ItineraryItemRow
+                  trip={trip}
+                  item={item}
+                  day={dayNumberFor(trip, item)}
+                  duration={formatDuration(item.startAt, item.endAt)}
+                  updateStatus={updateStatus}
+                  removeItem={removeItem}
+                  reload={reload}
+                  clash={clash.has(item.id)}
+                  picking={combining ? { checked: picked.includes(item.id), toggle: () => togglePick(item.id) } : undefined}
+                  twins={!combining && item.startAt ? (twins.get(twinKey(item)) ?? []) : []}
+                  combine={combine}
+                />
+                {categoryFilter === "ALL" && !combining && <InsertSlot open={insertAfter === item.id} onOpen={() => setInsertAfter(item.id)} />}
+                {categoryFilter === "ALL" && insertAfter === item.id && <ItemForm trip={trip} agents={agents} after={item} next={shown[idx + 1] ?? null} onCancel={() => setInsertAfter(null)} onDone={() => { setInsertAfter(null); reload(); }} />}
+              </React.Fragment>
+            );
+          })}
           {trip.items.length === 0 && <p className="text-sm text-slate-500">No itinerary items yet.</p>}
           {trip.items.length > 0 && trip.items.filter((item) => categoryFilter === "ALL" || budgetCategoryForItem(item) === categoryFilter).length === 0 && (
             <p className="text-sm text-slate-500">No items in this category.</p>
@@ -580,12 +537,41 @@ function ItineraryTab({
   );
 }
 
+/** The thin "+" between two cards that opens a new-entry form right there. */
+function InsertSlot({ open, onOpen }: { open: boolean; onOpen: () => void }) {
+  if (open) return null;
+  return (
+    <div className="group relative flex h-3 items-center justify-center">
+      <div className="absolute inset-x-4 top-1/2 h-px bg-transparent group-hover:bg-brand-200 dark:group-hover:bg-brand-900" />
+      <button onClick={onOpen} title="Add an entry here" aria-label="Add an entry here"
+        className="relative z-[1] flex h-6 w-6 items-center justify-center rounded-full border border-slate-200 bg-white text-sm leading-none text-slate-400 opacity-60 hover:border-brand-400 hover:text-brand-600 hover:opacity-100 group-hover:opacity-100 dark:border-slate-700 dark:bg-slate-900">+</button>
+    </div>
+  );
+}
+
 // Shared across the header row and every item row so columns line up down
 // the page. Wrapped in a horizontally-scrolling container (with a matching
 // min-width) rather than letting columns wrap/shrink on narrow screens,
 // since squeezing a 7-column table never stays legible.
-const ITEM_ROW_GRID_COLS = "grid-cols-[3rem_8rem_minmax(0,1fr)_6rem_9rem_10rem_4.5rem]";
-const ITEM_ROW_MIN_WIDTH = "min-w-[62rem]";
+const ITEM_ROW_GRID_COLS = "grid-cols-[5rem_8rem_minmax(0,1fr)_6rem_9rem_10rem_4.5rem]";
+const ITEM_ROW_MIN_WIDTH = "min-w-[64rem]";
+
+/** Reads the fuller description of each entry from the trip's documents (also runs by itself after an import). */
+function DetailsButton({ tripId, reload }: { tripId: string; reload: () => void }) {
+  const [busy, setBusy] = useState(false);
+  const [msg, setMsg] = useState("");
+  const run = async () => {
+    setBusy(true); setMsg("");
+    try { const r = await api.post<{ updated: number }>(`/trips/${tripId}/forecast/details`, {}); setMsg(r.updated ? `Added details to ${r.updated} entr${r.updated === 1 ? "y" : "ies"}.` : "The documents don't describe the entries any further."); reload(); }
+    catch (e: any) { setMsg(e.message); } finally { setBusy(false); }
+  };
+  return (
+    <span className="ml-auto flex items-center gap-2">
+      {msg && <span className="text-xs text-slate-500">{msg}</span>}
+      <Button variant="secondary" onClick={run} disabled={busy} title="Read each entry's description and links from the trip's documents">{busy ? "Reading documents…" : "Details from documents"}</Button>
+    </span>
+  );
+}
 
 function ItineraryItemRow({
   trip,
@@ -595,6 +581,10 @@ function ItineraryItemRow({
   updateStatus,
   removeItem,
   reload,
+  picking,
+  clash,
+  twins,
+  combine,
 }: {
   trip: Trip;
   item: TripItem;
@@ -603,6 +593,10 @@ function ItineraryItemRow({
   updateStatus: (itemId: string, s: BookingStatus) => void;
   removeItem: (itemId: string) => void;
   reload: () => void;
+  picking?: { checked: boolean; toggle: () => void };
+  clash?: boolean;
+  twins: string[];
+  combine: (ids: string[]) => void;
 }) {
   const [expanded, setExpanded] = useState(false);
   const [draft, setDraft] = useState(item.userNotes || "");
@@ -622,16 +616,17 @@ function ItineraryItemRow({
   const hasNotes = !!(item.notes || item.userNotes);
 
   return (
-    <Card className="p-4">
+    <Card className={`p-4 ${clash ? "ring-1 ring-red-300 bg-red-50/60 dark:ring-red-900 dark:bg-red-950/20" : ""}`}>
       <div className={`grid ${ITEM_ROW_GRID_COLS} gap-4 items-start`}>
-        <div className="text-xs font-semibold text-slate-400 dark:text-slate-500 pt-0.5">
-          {day != null ? `Day ${day}` : "—"}
+        <div className="flex items-start gap-1.5 text-xs font-semibold text-slate-400 dark:text-slate-500 pt-0.5">
+          {picking && <input type="checkbox" aria-label={`Pick ${item.title}`} checked={picking.checked} onChange={picking.toggle} />}
+          <span className="tabular-nums">{item.startAt ? clockOf(item.startAt) : day != null ? `Day ${day}` : "—"}</span>
         </div>
         <div className="pt-0.5">
           <Badge tone={CATEGORY_TONE[budgetCategoryForItem(item)]}>{categoryLabel(budgetCategoryForItem(item))}</Badge>
         </div>
         <div className="min-w-0">
-          <div className="font-medium">{item.title} <SourceLink inboxId={item.sourceInboxId} className="ml-1 align-middle" /></div>
+          <div className="font-medium">{item.title}</div>
           <div className="text-xs text-slate-500">
             {item.traveler && `for ${item.traveler} · `}
             {item.provider && `${item.provider} · `}
@@ -641,6 +636,13 @@ function ItineraryItemRow({
           </div>
           {item.confirmationNo && <div className="text-xs text-slate-400">Confirmation: {item.confirmationNo}</div>}
           {item.bookingAgent && <div className="text-xs text-slate-400">Via {item.bookingAgent.name}</div>}
+          <ItemRefs item={item} className="mt-1" />
+          {twins.length > 1 && twins[0] === item.id && (
+            <button onClick={() => combine(twins)} className="mt-1 block text-xs text-amber-700 hover:underline dark:text-amber-400" title="Identical entries, usually one per traveler">
+              {twins.length} identical entries (one per traveler?) · Combine into one
+            </button>
+          )}
+          {twins.length > 1 && twins[0] !== item.id && <div className="mt-1 text-xs text-slate-400">Same as the entry above</div>}
           <button
             onClick={() => setExpanded(!expanded)}
             className="text-xs text-brand-600 dark:text-brand-400 hover:underline mt-1"
@@ -658,6 +660,7 @@ function ItineraryItemRow({
               : `${item.currency || "USD"} ${item.cost}`)}
         </div>
         <div>
+          {(() => { const cover = coveringBooking(item, trip.items); return cover && <div className="mb-1 max-w-[12rem] text-xs text-emerald-700 dark:text-emerald-400" title="Already taken care of by this booking">Included in {cover.title}</div>; })()}
           <BadgeSelect
             value={item.bookingStatus}
             onChange={(s) => updateStatus(item.id, s)}

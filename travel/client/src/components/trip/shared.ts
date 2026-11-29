@@ -8,6 +8,10 @@ export const BOOKING_TONE: Record<BookingStatus, string> = { IDEA: "slate", RESE
 export const isBooked = (i: TripItem) => i.bookingStatus === "BOOKED" || i.bookingStatus === "CONFIRMED";
 /** Things you book: everything except plain points of interest. */
 export const isBookable = (i: TripItem) => i.type !== "POI";
+export { coveringBooking } from "../../lib/tripCosts";
+import { coveringBooking } from "../../lib/tripCosts";
+/** Still needs booking: not booked, not cancelled, and not already included in another booking. */
+export const needsBooking = (i: TripItem, all: TripItem[]) => isBookable(i) && !isBooked(i) && i.bookingStatus !== "CANCELLED" && !coveringBooking(i, all);
 
 /** Text of an uploaded file: PDFs and images are read on the server (text layer, or OCR for scans and screenshots); anything else as text. */
 export async function readDocumentText(f: File): Promise<{ text: string; note?: string }> {

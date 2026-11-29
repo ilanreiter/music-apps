@@ -117,8 +117,8 @@ export function Card_({ d, rank, cellSeason, overlay, onPin, conflicts, onVisite
         <div className="min-w-0 flex flex-col gap-1.5">
           {d.trip ? <TripFacts t={d.trip} /> : <dl className="rounded-md bg-slate-50 dark:bg-slate-800/60 px-2 py-1.5 space-y-0.5 tabular-nums">
             <div className="flex justify-between"><dt className="text-slate-500">Ideal</dt><dd className="font-semibold">{d.days ?? "—"} days</dd></div>
-            <div className="flex justify-between"><dt className="text-slate-500">Per day</dt><dd className="font-semibold">{fmt(dailyRate(d))}</dd></div>
-            <div className="flex justify-between"><dt className="text-slate-500">Total{seasonFactor(d) !== 1 && <span title={`${d.planSeason} price vs. best season`} className={`ml-1 text-[10px] ${seasonFactor(d) > 1 ? "text-amber-600" : "text-green-600"}`}>{seasonFactor(d) > 1 ? "+" : ""}{Math.round((seasonFactor(d) - 1) * 100)}%</span>}</dt><dd className="font-semibold">{fmt(destCost(d))}</dd></div>
+            <div className="flex justify-between"><dt className="text-slate-500">Per day</dt><dd className="font-semibold">{d.forecast ? (destDays(d) ? fmt(destCost(d) / destDays(d)!) : "—") : fmt(dailyRate(d))}</dd></div>
+            <div className="flex justify-between" title={d.forecast ? "From the trip's cost forecast" : undefined}><dt className="text-slate-500">Total{d.forecast ? <span className="ml-1 text-[10px] text-violet-600 dark:text-violet-400">forecast</span> : seasonFactor(d) !== 1 && <span title={`${d.planSeason} price vs. best season`} className={`ml-1 text-[10px] ${seasonFactor(d) > 1 ? "text-amber-600" : "text-green-600"}`}>{seasonFactor(d) > 1 ? "+" : ""}{Math.round((seasonFactor(d) - 1) * 100)}%</span>}</dt><dd className="font-semibold">{fmt(destCost(d))}</dd></div>
           </dl>}
           <div>
             <span className="block text-slate-500"><Flag className="inline h-3 w-3 mr-1 -mt-0.5" />Difficulty: <b className="text-slate-700 dark:text-slate-200 font-medium">{d.mobility ?? "—"}</b></span>
@@ -887,7 +887,8 @@ function Drawer({ d, s, onClose, patch, openTrip, onRemove, onVisited, onPlanAga
         </div>}
         {!d.trip && <label className="mt-3 flex items-center gap-2 text-sm"><input type="checkbox" checked={d.pinned} onChange={(e) => patch(d.id, { pinned: e.target.checked })} />Pin in place (reset leaves it alone)</label>}
         <label className="mt-2 flex items-center gap-2 text-sm"><input type="checkbox" checked={d.isFar} onChange={(e) => patch(d.id, { isFar: e.target.checked })} />Long-haul (counts toward the far-trip limit)</label>
-        {!d.trip && <div className="mt-4 rounded-md bg-slate-50 dark:bg-slate-800/60 p-3 text-sm">Total estimated cost <b className="float-right tabular-nums">{fmt(destCost(d))}</b></div>}
+        {!d.trip && <div className="mt-4 rounded-md bg-slate-50 dark:bg-slate-800/60 p-3 text-sm">{d.forecast ? "Cost forecast (from the trip's Costs tab)" : "Total estimated cost"} <b className="float-right tabular-nums">{fmt(destCost(d))}</b>
+          {d.forecast && <p className="mt-1 text-xs text-slate-500">Replaces the estimate from cost per day and transit cost below{d.forecast.assumed ? `; based on a typical ${d.forecast.days}-day trip in the planned season` : ""}.</p>}</div>}
         {d.notes && <p className="mt-4 text-sm text-slate-600 dark:text-slate-300">{d.notes}</p>}
         <Button className="mt-5 w-full" onClick={() => openTrip(d)}>{d.trips[0] ? "Open trip" : "Plan trip"}</Button>
         {!d.trip && <Button variant="secondary" className="mt-2 w-full" disabled={estimating} onClick={onEstimate} title="Uses your traveler profiles and preferences">

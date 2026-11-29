@@ -68,6 +68,59 @@ router.patch("/:itemId", async (req, res) => {
   res.json(item);
 });
 
+// Combine entries that are really one thing (e.g. each traveler's ticket for the same flight) into one card:
+// travelers, confirmation numbers and notes are joined, costs added up, and the furthest-along booking status kept.
+const STATUS_RANK = ["CANCELLED", "IDEA", "RESEARCHING", "READY_TO_BOOK", "BOOKED", "CONFIRMED"];
+router.post("/merge", async (req, res) => {
+  const parsed = z.object({ ids: z.array(z.string()).min(2) }).safeParse(req.body);
+  if (!parsed.success) return res.status(400).json({ error: "Pick at least two entries to combine." });
+  const tripId = (req.params as Record<string, string>).tripId;
+  const found = await prisma.tripItem.findMany({ where: { tripId, id: { in: parsed.data.ids } }, orderBy: { createdAt: "asc" } });
+  if (found.length < 2) return res.status(404).json({ error: "Those entries aren't on this trip." });
+  const items = parsed.data.ids.map((id) => found.find((f) => f.id === id)!).filter(Boolean);
+  const keep = items[0];
+  const distinct = (xs: (string | null | undefined)[]) => [...new Set(xs.map((x) => x?.trim()).filter((x): x is string => !!x))];
+  const joined = (xs: (string | null | undefined)[], sep: string) => distinct(xs).join(sep) || null;
+  const time = (d: Date | null) => d?.getTime() ?? null;
+  const starts = items.map((i) => time(i.startAt)).filter((t): t is number => t != null);
+  const ends = items.map((i) => time(i.endAt)).filter((t): t is number => t != null);
+  const cancels = items.map((i) => time(i.freeCancelUntil)).filter((t): t is number => t != null);
+  const costs = items.map((i) => i.cost).filter((c): c is number => c != null);
+  const perNight = items.every((i) => i.costPerNight != null) ? items.reduce((a, i) => a + i.costPerNight!, 0) : keep.costPerNight;
+  const travelers = distinct(items.map((i) => i.traveler));
+  const status = items.map((i) => i.bookingStatus).sort((a, b) => STATUS_RANK.indexOf(b) - STATUS_RANK.indexOf(a))[0];
+  const first = <K extends keyof typeof keep>(k: K) => items.find((i) => i[k] != null)?.[k] ?? null;
+  const merged = await prisma.$transaction(async (tx) => {
+    const m = await tx.tripItem.update({
+      where: { id: keep.id },
+      data: {
+        startAt: starts.length ? new Date(Math.min(...starts)) : null,
+        endAt: ends.length ? new Date(Math.max(...ends)) : null,
+        freeCancelUntil: cancels.length ? new Date(Math.min(...cancels)) : null,
+        cost: costs.length ? costs.reduce((a, c) => a + c, 0) : null,
+        costPerNight: perNight,
+        paid: items.every((i) => i.paid || i.cost == null) && items.some((i) => i.paid),
+        bookingStatus: status,
+        // Travelers who share the card travel together, so it's no longer one person's ticket.
+        traveler: travelers.length === 1 && items.every((i) => i.traveler?.trim() === travelers[0]) ? travelers[0] : null,
+        confirmationNo: joined(items.map((i) => i.confirmationNo), ", "),
+        provider: first("provider") as string | null,
+        location: first("location") as string | null,
+        bookingUrl: first("bookingUrl") as string | null,
+        bookingAgentId: first("bookingAgentId") as string | null,
+        sourceInboxId: first("sourceInboxId") as string | null,
+        notes: joined(items.map((i) => i.notes), " · "),
+        userNotes: joined(items.map((i) => i.userNotes), "\n"),
+        details: (first("details") ?? undefined) as any,
+        includes: (first("includes") ?? undefined) as any,
+      },
+    });
+    await tx.tripItem.deleteMany({ where: { id: { in: items.slice(1).map((i) => i.id) } } });
+    return m;
+  });
+  res.json(merged);
+});
+
 router.delete("/:itemId", async (req, res) => {
   await prisma.tripItem.delete({ where: { id: req.params.itemId } });
   res.status(204).end();

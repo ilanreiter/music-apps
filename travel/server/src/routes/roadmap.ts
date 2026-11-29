@@ -19,7 +19,14 @@ const DAY_MS = 86_400_000;
 const utcDay = (d: Date) => Math.floor(d.getTime() / DAY_MS);
 /** Once a destination's trip has real dates, its card shows them with the trip's own money.
  *  Same rules as the trip's Costs tab (client/src/lib/tripCosts.ts). */
-function tripFacts(t?: { id: string; startDate: Date | null; endDate: Date | null; budgetLines: { estimated: number; actual: number | null }[]; items: { cost: number | null; paid: boolean; bookingStatus: string }[] }) {
+type TripMoney = { id: string; startDate: Date | null; endDate: Date | null; forecastAt: Date | null; budgetLines: { estimated: number; actual: number | null }[]; items: { cost: number | null; paid: boolean; bookingStatus: string }[] };
+/** What's priced on a trip so far (items and other costs), whatever its dates. */
+function tripMoney(t: TripMoney) {
+  const live = t.items.filter((i) => i.bookingStatus !== "CANCELLED" && (i.cost ?? 0) > 0);
+  const sum = (l: { cost: number | null }[]) => l.reduce((n, i) => n + (i.cost ?? 0), 0);
+  return sum(live) + t.budgetLines.reduce((n, l) => n + Math.max(l.estimated, l.actual ?? 0), 0);
+}
+function tripFacts(t?: TripMoney) {
   if (!t?.startDate || !t.endDate) return null;
   const live = t.items.filter((i) => i.bookingStatus !== "CANCELLED" && (i.cost ?? 0) > 0);
   const sum = (l: { cost: number | null }[]) => l.reduce((n, i) => n + (i.cost ?? 0), 0);
@@ -43,13 +50,21 @@ router.get("/", async (_req, res) => {
         pairingId: true, bestSeason: true, secondSeason: true, weather: true, weatherAlt: true,
         lat: true, lng: true, suggestedYear: true, suggestedSeason: true, suggestedPriority: true, pinned: true, seasonFactors: true, _count: { select: { trips: true } },
         trips: {
-          select: { id: true, startDate: true, endDate: true, budgetLines: { select: { estimated: true, actual: true } }, items: { select: { cost: true, paid: true, bookingStatus: true } } },
+          select: { id: true, startDate: true, endDate: true, forecastAt: true, budgetLines: { select: { estimated: true, actual: true } }, items: { select: { cost: true, paid: true, bookingStatus: true } } },
           take: 1, orderBy: { createdAt: "desc" },
         },
       },
     }),
   ]);
-  const out = destinations.map(({ trips, ...d }) => ({ ...d, trips: trips.map((t) => ({ id: t.id })), trip: tripFacts(trips[0]) }));
+  const out = destinations.map(({ trips, ...d }) => ({ ...d, trips: trips.map((t) => ({ id: t.id })), trip: tripFacts(trips[0]),
+    forecast: null as null | { total: number; days: number | null; assumed: boolean } }));
+  // an undated trip that has been forecast: its card's total is the forecast (plus anything already priced) instead of the planning estimate
+  await Promise.all(destinations.map(async (d, k) => {
+    const t = d.trips[0];
+    if (!t || out[k].trip || !t.forecastAt) return;
+    const f = await forecastFor(t.id).catch(() => null);
+    if (f?.ready) out[k].forecast = { total: tripMoney(t) + f.total, days: f.days, assumed: !!f.assumed };
+  }));
   // the cost forecast's predicted extras count toward a dated trip's estimate
   await Promise.all(out.filter((d) => d.trip).map(async (d) => {
     const f = await forecastFor(d.trip!.id).catch(() => null);

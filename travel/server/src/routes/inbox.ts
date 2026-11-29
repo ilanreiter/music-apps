@@ -1,3 +1,4 @@
+import { refreshItemDetails } from "../lib/itemDetails";
 import { Router } from "express";
 import { z } from "zod";
 import { prisma } from "../db";
@@ -200,7 +201,9 @@ router.post("/:id/filed", async (req, res) => {
   const p = z.object({ tripId: z.string() }).safeParse(req.body);
   if (!p.success) return res.status(400).json({ error: p.error.flatten() });
   await prisma.inboxItem.updateMany({ where: { id: req.params.id }, data: { status: "FILED", tripId: p.data.tripId } });
-  await fileDocumentsToTrip(req.params.id, p.data.tripId).catch((e) => console.error("docs: filing failed:", String(e?.message ?? e).slice(0, 120)));
+  const filed = await fileDocumentsToTrip(req.params.id, p.data.tripId).catch((e) => { console.error("docs: filing failed:", String(e?.message ?? e).slice(0, 120)); return 0; });
+  // new documents on the trip: read the entries' fuller descriptions from them in the background
+  if (filed) refreshItemDetails(p.data.tripId).catch((e) => console.error("details: failed:", String(e?.message ?? e).slice(0, 120)));
   res.json({ ok: true });
 });
 

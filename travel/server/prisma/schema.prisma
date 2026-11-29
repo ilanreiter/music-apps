@@ -211,6 +211,8 @@ model TripItem {
   // What a booking covers, read from its documents by the cost forecast:
   // { days: [{ date, lodging, breakfast, lunch, dinner }], summary }
   includes        Json?
+  // More about this entry from the trip's documents: { text, docId, docName, mime, url, at }
+  details         Json?
   createdAt       DateTime      @default(now())
   updatedAt       DateTime      @updatedAt
 }

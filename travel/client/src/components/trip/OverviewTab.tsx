@@ -1,25 +1,28 @@
 import React from "react";
-import { tripCosts } from "../../lib/tripCosts";
+import { tripCosts, usePredictedTotal } from "../../lib/tripCosts";
 import { lazyWithReload, LazyBoundary } from "../../lib/lazyReload";
 import { AlertTriangle, BookOpen, CalendarClock, CheckSquare, ExternalLink, MapPin, Plane, Wallet } from "lucide-react";
 import type { MapPoint } from "../RouteMap";
 import ResourceThumb from "../ResourceThumb";
 import { Trip } from "../../types";
 import { Badge, Card } from "../ui";
-import { daysFromNow, isBookable, isBooked, money, shortDate } from "./shared";
+import { coveringBooking, daysFromNow, isBookable, isBooked, money, needsBooking, shortDate } from "./shared";
 
 const RouteMap = lazyWithReload(() => import("../RouteMap"));
 
-export type PlanTab = "Overview" | "Itinerary" | "Schedule" | "Bookings" | "Checklist" | "Route" | "Costs" | "Resources" | "Documents" | "Insurance";
+export type PlanTab = "Overview" | "Itinerary" | "Bookings" | "Checklist" | "Route" | "Costs" | "Resources" | "Documents" | "Insurance";
 
 /** Readiness at a glance: countdown, what's booked, what's due, and a place to keep key trip information. */
 export default function OverviewTab({ trip, goTo, onImportBookings, mapPoints = [] }: { trip: Trip; goTo: (t: PlanTab) => void; onImportBookings?: () => void; mapPoints?: MapPoint[] }) {
   const bookable = trip.items.filter(isBookable);
-  const booked = bookable.filter(isBooked);
-  const todo = bookable.filter((i) => !isBooked(i) && i.bookingStatus !== "CANCELLED");
+  // entries a booking already includes (a tour's days, a placeholder for a booked flight) count as booked
+  const booked = bookable.filter((i) => isBooked(i) || !!coveringBooking(i, trip.items));
+  const todo = bookable.filter((i) => needsBooking(i, trip.items));
   const check = trip.checklist ?? [];
   const checkDone = check.filter((c) => c.done).length;
   const costs = tripCosts(trip.items, trip.budgetLines);
+  const predicted = usePredictedTotal(trip.id, trip);
+  const costTotal = costs.total + predicted;
 
   const deadlines = [
     ...booked.filter((i) => i.freeCancelUntil && daysFromNow(i.freeCancelUntil) >= 0).map((i) => ({ at: i.freeCancelUntil!, text: `Free cancellation ends: ${i.title}`, go: "Bookings" as PlanTab })),
@@ -34,7 +37,7 @@ export default function OverviewTab({ trip, goTo, onImportBookings, mapPoints = 
   if (!check.length) steps.push({ text: "Get a checklist (visa, insurance, packing) tailored to your traveler profiles.", cta: "Checklist", go: "Checklist" });
   else if (check.some((c) => !c.done && c.dueDate && daysFromNow(c.dueDate) < 0)) steps.push({ text: "Some checklist tasks are overdue.", cta: "Checklist", go: "Checklist" });
   if (bookable.length && onImportBookings) steps.push({ text: "Have another confirmation (another traveler, a hotel, a tour)? Import it.", cta: "Import", go: "Bookings", action: onImportBookings });
-  if (trip.items.length) steps.push({ text: "Review the day-by-day schedule for gaps and overlaps.", cta: "Schedule", go: "Schedule" });
+  if (trip.items.length) steps.push({ text: "Review the day-by-day schedule for gaps and overlaps.", cta: "Itinerary", go: "Itinerary" });
 
   return (
     <div className="space-y-4">
@@ -53,7 +56,7 @@ export default function OverviewTab({ trip, goTo, onImportBookings, mapPoints = 
         <Tile icon={CalendarClock} label="Departure" value={days == null ? "Dates not set" : days > 0 ? `In ${days} day${days === 1 ? "" : "s"}` : days === 0 ? "Today" : "Underway / past"} sub={trip.startDate ? shortDate(trip.startDate) : undefined} />
         <Tile icon={Plane} label="Bookings" value={`${booked.length} of ${bookable.length} booked`} sub={todo.length ? `${todo.length} still to book` : bookable.length ? "All booked" : undefined} onClick={() => goTo("Bookings")} />
         <Tile icon={CheckSquare} label="Checklist" value={check.length ? `${checkDone} of ${check.length} done` : "No tasks yet"} sub={check.length ? `${Math.round((checkDone / check.length) * 100)}% ready` : "Suggest a list with AI"} onClick={() => goTo("Checklist")} />
-        <Tile icon={Wallet} label="Costs" value={money(costs.total)} sub={costs.total ? `estimated · ${money(costs.paid)} paid` : "nothing priced yet"} onClick={() => goTo("Costs")} />
+        <Tile icon={Wallet} label="Costs" value={money(costTotal)} sub={costTotal ? `estimated · ${money(costs.paid)} paid${costTotal > costs.paid ? ` · ${money(costTotal - costs.paid)} to go` : ""}` : "nothing priced yet"} onClick={() => goTo("Costs")} />
       </div>
 
       <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">

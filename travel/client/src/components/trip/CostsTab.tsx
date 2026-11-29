@@ -3,7 +3,7 @@ import { CalendarClock, CheckCircle2, Loader2, Plus, RefreshCw, Sparkles, Trash2
 import { api } from "../../lib/api";
 import { BudgetLine, Trip, TripItem } from "../../types";
 import { BUDGET_CATEGORIES, CATEGORY_TONE, budgetCategoryForItem, categoryLabel } from "../../lib/costCategories";
-import { isBookedStatus, tripCosts } from "../../lib/tripCosts";
+import { isBookedStatus, tripCosts, tripDays } from "../../lib/tripCosts";
 import { Badge, Button, Card, Input, Label, Select } from "../ui";
 import { money } from "./shared";
 
@@ -36,7 +36,8 @@ function Stat({ label, value, sub, tone }: { label: string; value: string; sub?:
 interface Prediction { key: string; kind: "gap" | "extra"; category: string; label: string; amount: number; reason: string; dates?: string[] }
 interface Forecast {
   ready: boolean; at: string | null; running: boolean; travelers: number; total: number; changedSince: number;
-  rates: { lodgingPerNight: number; breakfast: number; lunch: number; dinner: number; currency: string; basis: string } | null;
+  days: number | null; assumed: { season: string; year: number; days: number } | null;
+  rates: { currency: string; basis: string; season: string; areas: { area: string; from: string | null; to: string | null; lodgingPerNight: number; breakfast: number; lunch: number; dinner: number; note?: string | null }[] } | null;
   predictions: Prediction[]; dismissed: Prediction[]; covered: { item: string; summary: string }[];
 }
 
@@ -67,6 +68,7 @@ function Predicted({ tripId, f, busy, refresh, act }: { tripId: string; f: Forec
           {busy || f?.running ? <Loader2 className="mr-1.5 h-4 w-4 animate-spin" /> : <RefreshCw className="mr-1.5 h-4 w-4" />}{f?.ready ? "Refresh forecast" : "Forecast remaining costs"}
         </Button>
       </div>
+      {f?.assumed && <p className="mb-1.5 rounded-md bg-violet-50 px-3 py-2 text-xs text-violet-800 dark:bg-violet-950/30 dark:text-violet-300">The trip has no dates yet, so this forecasts a typical {f.assumed.days}-day trip in {f.assumed.season} {f.assumed.year} (its planned season and length on the roadmap), following the usual route, including flights. Set the trip's dates and add bookings for a precise forecast.</p>}
       {busy && <p className="mb-1.5 text-xs text-slate-500">Reading the bookings and documents for what they include. This can take a minute or two.</p>}
       {f?.ready && f.changedSince > 0 && !busy && <p className="mb-1.5 text-xs text-amber-600">{f.changedSince} booking{f.changedSince === 1 ? " was" : "s were"} added or changed since the forecast. Refresh it to read what {f.changedSince === 1 ? "it includes" : "they include"}.</p>}
       {!f?.ready ? (
@@ -86,7 +88,17 @@ function Predicted({ tripId, f, busy, refresh, act }: { tripId: string; f: Forec
       {showBasis && f?.rates && (
         <Card className="mt-1.5 space-y-2 p-4 text-xs text-slate-600 dark:text-slate-300">
           {f.covered.length > 0 ? <ul className="list-disc space-y-0.5 pl-4">{f.covered.map((c, k) => <li key={k}><b className="font-medium">{c.item}</b>: {c.summary}</li>)}</ul> : <p>No booking was found to include nights or meals.</p>}
-          <p>Rates: about {money(f.rates.lodgingPerNight)} a night; {money(f.rates.breakfast)} breakfast, {money(f.rates.lunch)} lunch, {money(f.rates.dinner)} dinner a person ({f.travelers} travelers). {f.rates.basis}</p>
+          {f.rates.season && <p><b className="font-medium">Season:</b> {f.rates.season}</p>}
+          <table className="w-full tabular-nums">
+            <thead className="text-left text-slate-400"><tr><th className="py-1 font-normal">Area</th><th className="font-normal">Dates</th><th className="text-right font-normal">Night</th><th className="text-right font-normal">Breakfast</th><th className="text-right font-normal">Lunch</th><th className="text-right font-normal">Dinner</th></tr></thead>
+            <tbody>{f.rates.areas.map((a, k) => (
+              <tr key={k} className="border-t border-slate-100 dark:border-slate-800 align-top">
+                <td className="py-1 pr-2"><b className="font-medium">{a.area}</b>{a.note && <span className="block text-slate-400">{a.note}</span>}</td>
+                <td className="pr-2 whitespace-nowrap">{a.from ? `${day(a.from).replace(/, \d{4}$/, "")} – ${day(a.to).replace(/, \d{4}$/, "")}` : "whole trip"}</td>
+                <td className="text-right">{money(a.lodgingPerNight)}</td><td className="text-right">{money(a.breakfast)}</td><td className="text-right">{money(a.lunch)}</td><td className="text-right">{money(a.dinner)}</td>
+              </tr>))}</tbody>
+          </table>
+          <p>Nights are one room; meals are per person ({f.travelers} travelers). {f.rates.basis}</p>
           <p className="text-slate-400">Meals and nights spent in transit, or before leaving and after getting home, aren't counted.</p>
         </Card>
       )}
@@ -108,6 +120,14 @@ export default function CostsTab({ trip, reload }: { trip: Trip; reload: () => v
   const actFc = (key: string, what: "accept" | "dismiss" | "restore") => run(api.post(`/trips/${trip.id}/forecast/${encodeURIComponent(key)}/${what}`, {}));
   const predicted = fc?.ready ? fc.total : 0;
   const total = c.total + predicted;
+  const days = tripDays(trip.startDate, trip.endDate) ?? fc?.days ?? null;
+  // per-day cost leaves flights out by default (they don't scale with the days); the choice is remembered per browser
+  const [withFlights, setWithFlights] = useState(() => { try { return localStorage.getItem("costs.perDayFlights") === "1"; } catch { return false; } });
+  const toggleFlights = (v: boolean) => { setWithFlights(v); try { localStorage.setItem("costs.perDayFlights", v ? "1" : "0"); } catch { /* private mode */ } };
+  const flights = c.live.filter((i) => budgetCategoryForItem(i) === "FLIGHTS").reduce((n, i) => n + (i.cost ?? 0), 0)
+    + trip.budgetLines.filter((l) => l.category === "FLIGHTS").reduce((n, l) => n + Math.max(l.estimated, l.actual ?? 0), 0)
+    + (fc?.ready ? fc.predictions.filter((p) => p.category === "FLIGHTS").reduce((n, p) => n + p.amount, 0) : 0);
+  const perDayBase = withFlights ? total : Math.max(0, total - flights);
   const [showPaid, setShowPaid] = useState(false);
   const [form, setForm] = useState({ category: "OTHER" as Cat, label: "", estimated: "", actual: "" });
   const [error, setError] = useState("");
@@ -137,8 +157,17 @@ export default function CostsTab({ trip, reload }: { trip: Trip; reload: () => v
   return (
     <div className="space-y-5">
       {error && <p className="text-sm text-red-600">{error}</p>}
-      <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
+      <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-5">
         <Stat label="Estimated total" value={money(total)} sub={predicted ? `incl. ${money(predicted)} predicted` : "everything priced on this trip"} />
+        <Card className="p-3">
+          <div className="flex items-center justify-between gap-2 text-xs text-slate-500">Per day
+            <label className="flex cursor-pointer items-center gap-1" title="Include the flights in the per-day cost">
+              <input type="checkbox" checked={withFlights} onChange={(e) => toggleFlights(e.target.checked)} className="h-3.5 w-3.5 accent-brand-600" />flights
+            </label>
+          </div>
+          <div className="mt-0.5 text-xl font-display font-semibold tabular-nums">{days && perDayBase ? money(perDayBase / days) : "—"}</div>
+          <div className="text-xs text-slate-400">{days ? `${days} days${fc?.assumed && !trip.startDate ? " (planned)" : ""}${trip.travelers.length > 1 && perDayBase ? ` · ${money(perDayBase / days / trip.travelers.length)} a person` : ""}${withFlights ? "" : " · excl. flights"}` : "set the trip's dates"}</div>
+        </Card>
         <Stat label="Paid" value={money(c.paid)} sub={c.total ? `${pct}% of the total` : undefined} tone="text-emerald-600" />
         <Stat label="Booked, still to pay" value={money(c.owed)} sub={`${c.owedItems.length} booking${c.owedItems.length === 1 ? "" : "s"}`} tone={c.owed ? "text-amber-600" : undefined} />
         <Stat label="Not booked yet" value={money(c.planned + predicted)} sub={predicted ? `${money(predicted)} predicted · ${money(c.planned)} listed` : "estimates and other costs"} />
